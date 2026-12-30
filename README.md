@@ -42,17 +42,15 @@ Built in **Blood `v0.0.26`** with a Metal dashboard and an Objective-C bridge fo
 
 ## Benchmarks
 
-Measured for 45 seconds on an 8 GiB Apple Silicon MacBook Air (Mac14,2) on 30 Dec 2026. BloodStats 0.1.0 and Stats 3.1.6 ran side by side in menu bar mode with their existing settings. Runtime figures cover main app processes. The installed apps had different active modules and polling intervals.
+Measured for 45 seconds on an 8 GiB Apple Silicon MacBook Air on 30 December 2026, with CPU, Memory and Sensors enabled at five-second intervals in both apps. The apps were idle in the menu bar. Results cover the main app processes and vary with workload.
 
-| Metric | BloodStats | Stats |
+| Metric | BloodStats 0.2.1 | Stats 3.1.6 |
 | :--- | ---: | ---: |
-| Installed app bundle | 3.0 MiB | 21.8 MiB |
-| Average CPU (one logical core = 100%) | 0.136% | 0.016% |
-| Average physical memory footprint | 91.3 MiB | 36.1 MiB |
-| Average resident memory | 51.9 MiB | 21.8 MiB |
-| Average threads | 6.4 | 7.5 |
+| Average CPU (one logical core = 100%) | 0.013% | 0.017% |
+| Average physical memory footprint | 17.1 MiB | 36.1 MiB |
+| Average threads | 7.0 | 10.1 |
 
-CPU comes from the change in cumulative user and system CPU time divided by elapsed time. Memory and thread counts are averages of 46 samples from macOS process accounting. Bundle sizes are allocated disk usage from `du -sk`.
+CPU is the change in cumulative process CPU time divided by elapsed time. Memory and thread figures are averages of 46 samples.
 
 ## Modules
 
@@ -82,7 +80,6 @@ CPU comes from the change in cumulative user and system CPU time divided by elap
 2. Open the DMG and drag **BloodStats** into **Applications**.
 3. The build is ad-hoc signed. On first launch, right-click **BloodStats** in Applications and choose **Open**.
 
-> The repository is currently private. Make it public if other people should download the release and reach the website links.
 
 ## Build from source
 

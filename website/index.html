@@ -38,7 +38,7 @@
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="dot"></span> v0.2.0 · Apple Silicon · macOS 15+</p>
+          <p class="eyebrow"><span class="dot"></span> v0.2.1 · Apple Silicon · macOS 15+</p>
           <h1>Every system stat.<br /><span class="grad">One tiny menu bar app.</span></h1>
           <p class="lede">BloodStats puts CPU, GPU, memory, disk, network, battery, sensors, fans, Bluetooth and clocks in your menu bar — with a fast Metal dashboard and real Apple Silicon telemetry.</p>
           <div class="hero-actions">
@@ -125,39 +125,19 @@
         <div class="section-head">
           <p class="eyebrow">Benchmarks</p>
           <h2>Measured against Stats.</h2>
-          <p>Same Apple Silicon Mac, same session, 30 December 2026. Real averages from <code>top -l</code>, <code>ps</code> and <code>du -sh</code>.</p>
+          <p>45 seconds on an 8 GiB Apple Silicon MacBook Air on 30 December 2026. Both apps ran in the menu bar with CPU, Memory and Sensors enabled at five-second intervals.</p>
         </div>
-
-        <div class="bench-cards">
-          <div class="bench-card">
-            <span class="bench-num">2.9 MB</span>
-            <span class="bench-cap">app bundle vs 19 MB in Stats — about 6.5× smaller</span>
-          </div>
-          <div class="bench-card">
-            <span class="bench-num">~101 MB</span>
-            <span class="bench-cap">memory with the dashboard open vs ~298 MB in Stats — about 3× less</span>
-          </div>
-          <div class="bench-card">
-            <span class="bench-num">2.2 MB</span>
-            <span class="bench-cap">download size, drag to Applications and go</span>
-          </div>
-        </div>
-
         <div class="table-wrap">
           <table class="bench-table">
-            <thead>
-              <tr><th scope="col">Metric</th><th scope="col">BloodStats</th><th scope="col">Stats</th><th scope="col">Result</th></tr>
-            </thead>
+            <thead><tr><th scope="col">Metric</th><th scope="col">BloodStats 0.2.1</th><th scope="col">Stats 3.1.6</th></tr></thead>
             <tbody>
-              <tr><td>App bundle size</td><td><strong>2.9 MB</strong></td><td>19 MB</td><td class="win">~6.5× smaller</td></tr>
-              <tr><td>Memory, dashboard open</td><td><strong>~101 MB</strong></td><td>~298 MB</td><td class="win">~3× less</td></tr>
-              <tr><td>Memory, menu bar idle</td><td>~105 MB</td><td>~41 MB</td><td>Stats is lower</td></tr>
-              <tr><td>CPU, menu bar idle</td><td>~6.0%</td><td>~0.4%</td><td>Stats is lower</td></tr>
-              <tr><td>Threads</td><td><strong>7–8</strong></td><td>9–11</td><td class="win">Fewer threads</td></tr>
+              <tr><td>Average physical memory</td><td>17.1 MiB</td><td>36.1 MiB</td></tr>
+              <tr><td>Average CPU</td><td>0.013%</td><td>0.017%</td></tr>
+              <tr><td>Average threads</td><td>7.0</td><td>10.1</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="bench-note">We publish the numbers as measured, including where Stats wins. Lower idle CPU use is the next optimization target for BloodStats.</p>
+        <p class="bench-note">CPU is measured against one logical core. Memory and thread counts are averages of 46 samples from each main app process. Results vary with workload.</p>
       </div>
     </section>
 

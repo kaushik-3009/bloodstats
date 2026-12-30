@@ -1,0 +1,857 @@
+/// Full dashboard window ("BloodStats") shown on launch and from the Dock icon.
+/// Blood-themed, sidebar navigation with an Overview page and one page per module.
+namespace stats
+
+// Page width tracks the window: 188 sidebar + 1 separator + 40 body padding + 2 gap.
+priv fn mw_page_w(mut v: ui.View<Msg>) -> f32 {
+    let win_w = v.width()
+    let w = win_w - 231.0
+    if w < 520.0 { 520.0 } else { w }
+}
+
+// Inner width of a full-width card (card padding 11 on each side).
+priv fn mw_full_w(mut v: ui.View<Msg>) -> f32 { mw_page_w(mut v) - 22.0 }
+
+// Inner width of one card in a two-card row (row gap 16, card padding 11 each side).
+priv fn mw_half_w(mut v: ui.View<Msg>) -> f32 { (mw_page_w(mut v) - 16.0) * 0.5 - 22.0 }
+
+priv fn mw_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, weight) })
+    v.text(key, text, st)
+}
+
+priv fn mw_card(mut v: ui.View<Msg>, key: str, title: str, color: ui.Color, p: Palette, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(11.0)
+        clip_children: true
+    })
+    v.col(key, ui.Box { gap: 7.0, style: st }) { mut v =>
+        if title.len() > 0u64 {
+            let dot_st = v.style(ui.Style { bg: .Some(color), radius: 3.5 })
+            let t_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
+            v.row("${key}_h", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                v.rect("${key}_d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+                v.text("${key}_t", title, t_st)
+            }
+        }
+        body(mut v)
+    }
+}
+
+priv fn mw_kv(mut v: ui.View<Msg>, key: str, label: str, val: str, col: ui.Color, p: Palette, row_h: f32) {
+    let l_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let v_st = v.style(ui.Style { color: .Some(col), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 3.0 })
+    v.row(key, ui.Box { h: .Fixed(row_h), align: .Center, gap: 6.0 }) { mut v =>
+        v.rect("${key}_d", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
+        v.text("${key}_l", label, l_st)
+        v.space()
+        v.text("${key}_v", val, v_st)
+    }
+}
+
+priv fn mw_legend(mut v: ui.View<Msg>, key: str, label: str, col: ui.Color, p: Palette) {
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 3.0 })
+    let l_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.5, ui.FACE_MEDIUM) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        v.rect("${key}_d", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
+        v.text("${key}_t", label, l_st)
+    }
+}
+
+priv fn mw_chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg: Msg, accent: ui.Color, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { accent } else { p.surface_alt })
+        hover_bg: .Some(if selected { accent } else { p.track })
+        border_w: 1.0
+        border: .Some(if selected { accent } else { p.border })
+        radius: 8.0
+        pad: ui.Insets.xy(11.0, 5.0)
+        color: .Some(if selected { ui.Color.from_rgb(0xFFFFFFu32, 1.0) } else { p.text })
+        font: ui.Font.sized(11.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+    })
+    v.button_styled(key, label, st, msg)
+}
+
+priv fn mw_nav(mut v: ui.View<Msg>, key: str, label: str, hint: str, page_id: u32, active: bool, dot: ui.Color, p: Palette) {
+    let bg = if active { p.surface_alt } else { ui.Color.clear() }
+    let fg = if active { p.text } else { p.muted }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.surface_alt)
+        radius: 8.0
+        pad: ui.Insets.xy(9.0, 6.0)
+    })
+    let lbl = v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
+    let dot_s = v.style(ui.Style { bg: .Some(if active { dot } else { p.faint }), radius: 4.0 })
+    let hint_s = v.style(ui.Style { color: .Some(if active { p.pink } else { p.faint }), font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO) })
+    v.row(key, ui.Box { h: .Fixed(29.0), align: .Center, gap: 8.0, style: st }) { mut v =>
+        v.rect("${key}_d", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_s })
+        v.text("${key}_t", label, lbl)
+        v.space()
+        if hint.len() > 0u64 { v.text("${key}_h", hint, hint_s) }
+    }
+    v.on_click(.SelectMainPage(page_id))
+}
+
+priv fn mw_page_head(mut v: ui.View<Msg>, id: u32, title: str, subtitle: str, theme: ui.tokens.Theme, p: Palette) {
+    let dot_st = v.style(ui.Style { bg: .Some(module_color(id, p)), radius: 5.0 })
+    v.row("mp_hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.rect("mp_dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot_st })
+        v.col("mp_ht", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
+            mw_text(mut v, "mp_t", title, 21.0, ui.FACE_SEMIBOLD, p.text)
+            mw_text(mut v, "mp_s", subtitle, 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        v.space()
+        mw_chip(mut v, "mp_cfg", "Configure…", false, .OpenSettings(id), module_color(id, p), p)
+    }
+}
+
+priv fn root_disk_pct(s: AppState) -> f64 {
+    if s.tel.disk.volumes.len() > 0u64 && s.tel.disk.volumes[0u64].total_bytes > 0u64 {
+        s.tel.disk.volumes[0u64].used_bytes.to_f64() * 100.0 / s.tel.disk.volumes[0u64].total_bytes.to_f64()
+    } else {
+        0.0
+    }
+}
+
+priv fn nav_hint(id: u32, s: AppState) -> str {
+    match id {
+        0u32 => fmt_pct(s.tel.cpu.total_pct)
+        1u32 => if s.tel.gpu.valid { fmt_pct(s.tel.gpu.util_pct) } else { "—" }
+        2u32 => fmt_pct(s.tel.ram.used_pct)
+        3u32 => if s.tel.disk.volumes.len() > 0u64 { fmt_pct(root_disk_pct(s)) } else { "—" }
+        5u32 => if s.tel.bat.present { fmt_pct(s.tel.bat.pct) } else { "AC" }
+        6u32 => {
+            let h = hottest_temp_c(s)
+            if h > 0.0 { fmt_temp_short(h, s.cfg.temp_unit) } else { "—" }
+        }
+        _ => ""
+    }
+}
+
+priv fn mw_strip_cell(mut v: ui.View<Msg>, key: str, label: str, big: str, small: str, col: ui.Color, p: Palette) {
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        mw_text(mut v, "${key}_l", label, 9.0, ui.FACE_SEMIBOLD, p.faint)
+        mw_text(mut v, "${key}_v", big, 15.0, ui.FACE_TABULAR_MONO, col)
+        mw_text(mut v, "${key}_s", truncate_label(small, 18u64), 10.0, ui.FACE_REGULAR, p.muted)
+    }
+}
+
+// ── Overview ───────────────────────────────────────────────────────────────
+
+priv fn draw_overview(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let hw = mw_half_w(mut v)
+    // Header
+    v.row("ov_hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.col("ov_ht", ui.Box { gap: 2.0, w: .Hug }) { mut v =>
+            mw_text(mut v, "ov_h", "Overview", 22.0, ui.FACE_SEMIBOLD, p.text)
+            mw_text(mut v, "ov_s", "${s.tel.host_name} · ${s.tel.os_version} · up ${fmt_uptime(s.tel.cpu.uptime_sec)}", 11.0, ui.FACE_REGULAR, p.muted)
+        }
+        v.space()
+        mw_chip(mut v, "ov_pause", if s.cfg.paused { "Resume" } else { "Pause" }, s.cfg.paused, .TogglePause, p.amber, p)
+        mw_chip(mut v, "ov_settings", "Settings", false, .OpenSettings(TAB_GENERAL), p.blue, p)
+    }
+
+    // Row 1: CPU + Memory
+    v.row("ov_r1", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "ov_cpu", "CPU", p.blue, p) { mut v =>
+            v.row("ov_cpu_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.canvas_static("ov_cpu_ring", ui.Size { w: 44.0, h: 44.0 }) { mut c =>
+                    paint_ring_gauge(mut c, 44.0, 44.0, s.tel.cpu.total_pct.to_f32(), p.blue, p.track, 5.0)
+                }
+                mw_text(mut v, "ov_cpu_pct", fmt_pct(s.tel.cpu.total_pct), 23.0, ui.FACE_SEMIBOLD, p.text)
+                v.space()
+                v.col("ov_cpu_bd", ui.Box { gap: 1.0, w: .Fixed(96.0) }) { mut v =>
+                    mw_kv(mut v, "ov_cu", "User", fmt_pct(s.tel.cpu.user_pct), p.blue, p, 16.0)
+                    mw_kv(mut v, "ov_cs", "System", fmt_pct(s.tel.cpu.sys_pct), p.pink, p, 16.0)
+                }
+            }
+            v.canvas_static("ov_cpu_hist", ui.Size { w: hw, h: 38.0 }) { mut c =>
+                paint_area_chart(mut c, hw, 38.0, s.tel.cpu.hist_total, 100.0, p.blue, p.grid)
+            }
+            let foot = if s.tel.cpu.core_count > 0u64 {
+                "${s.tel.cpu.core_count} threads · load ${fmt_fixed(s.tel.cpu.load1, 2u32)}"
+            } else {
+                "Sampling…"
+            }
+            mw_text(mut v, "ov_cpu_foot", foot, 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+
+        mw_card(mut v, "ov_ram", "MEMORY", p.pink, p) { mut v =>
+            v.row("ov_ram_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                mw_text(mut v, "ov_ram_pct", fmt_pct(s.tel.ram.used_pct), 23.0, ui.FACE_SEMIBOLD, p.text)
+                v.space()
+                let tone = match s.tel.ram.pressure_level {
+                    1u32 => ui.kit.BadgeTone.Warn
+                    2u32 => ui.kit.BadgeTone.Danger
+                    _ => ui.kit.BadgeTone.Ok
+                }
+                ui.kit.badge(mut v, "ov_ram_badge", "Pressure: ${pressure_level_label(s.tel.ram.pressure_level)}", tone, theme)
+            }
+            draw_memory_bar(
+                mut v, "ov_ram_bar", hw, 10.0,
+                s.tel.ram.total_bytes, s.tel.ram.app_bytes, s.tel.ram.wired_bytes,
+                s.tel.ram.compressed_bytes, s.tel.ram.cached_bytes, p,
+            )
+            v.canvas_static("ov_ram_hist", ui.Size { w: hw, h: 34.0 }) { mut c =>
+                let col = match s.tel.ram.pressure_level { 1u32 => p.amber, 2u32 => p.red, _ => p.pink }
+                paint_area_chart(mut c, hw, 34.0, s.tel.ram.hist_used, 100.0, col, p.grid)
+            }
+            mw_text(mut v, "ov_ram_foot", "${fmt_bytes(s.tel.ram.used_bytes, true)} of ${fmt_bytes(s.tel.ram.total_bytes, true)} · swap ${fmt_bytes_short(s.tel.ram.swap_used_bytes, true)}", 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+    }
+
+    // Row 2: Network + Disk
+    v.row("ov_r2", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "ov_net", "NETWORK", p.cyan, p) { mut v =>
+            v.row("ov_net_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.col("ov_net_dn", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                    mw_text(mut v, "ov_net_dnl", "DOWNLOAD", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                    mw_text(mut v, "ov_net_dnv", fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024), 15.0, ui.FACE_TABULAR_MONO, p.cyan)
+                }
+                v.col("ov_net_up", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                    mw_text(mut v, "ov_net_upl", "UPLOAD", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                    mw_text(mut v, "ov_net_upv", fmt_speed(s.tel.net.tx_bps, s.cfg.net_bits, s.cfg.base_1024), 15.0, ui.FACE_TABULAR_MONO, p.pink)
+                }
+                v.space()
+                let ifn = if s.tel.net.active_iface.len() > 0u64 { s.tel.net.active_iface } else { "offline" }
+                mw_text(mut v, "ov_net_if", ifn, 10.5, ui.FACE_MEDIUM, p.faint)
+            }
+            let mx1 = s.tel.net.hist_rx.max_val()
+            let mx2 = s.tel.net.hist_tx.max_val()
+            let mx = if mx1 > mx2 { mx1 } else { mx2 }
+            let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+            v.canvas_static("ov_net_hist", ui.Size { w: hw, h: 38.0 }) { mut c =>
+                paint_dual_chart(mut c, hw, 38.0, s.tel.net.hist_rx, s.tel.net.hist_tx, scale, p.cyan, p.pink, p.grid)
+            }
+            let net_foot = if s.tel.net.wifi_connected {
+                "Wi-Fi ${s.tel.net.wifi_ssid} · Ch ${s.tel.net.wifi_channel}"
+            } else if s.tel.net.local_ipv4.len() > 0u64 {
+                s.tel.net.local_ipv4
+            } else {
+                "No active connection"
+            }
+            mw_text(mut v, "ov_net_foot", truncate_label(net_foot, 44u64), 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+
+        mw_card(mut v, "ov_dsk", "DISK", p.amber, p) { mut v =>
+            let dpct = root_disk_pct(s)
+            let dcol = if dpct >= 90.0 { p.red } else if dpct >= 75.0 { p.amber } else { p.green }
+            v.row("ov_dsk_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.col("ov_dsk_r", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                    mw_text(mut v, "ov_dsk_rl", "READ", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                    mw_text(mut v, "ov_dsk_rv", fmt_speed(s.tel.disk.read_bps, false, s.cfg.base_1024), 15.0, ui.FACE_TABULAR_MONO, p.amber)
+                }
+                v.col("ov_dsk_w", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                    mw_text(mut v, "ov_dsk_wl", "WRITE", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                    mw_text(mut v, "ov_dsk_wv", fmt_speed(s.tel.disk.write_bps, false, s.cfg.base_1024), 15.0, ui.FACE_TABULAR_MONO, p.pink)
+                }
+                v.space()
+                mw_text(mut v, "ov_dsk_pct", fmt_pct(dpct), 15.0, ui.FACE_TABULAR_MONO, p.text)
+            }
+            draw_pct_bar(mut v, "ov_dsk_bar", hw, 6.0, dpct.to_f32(), dcol, p.track)
+            let mx1 = s.tel.disk.hist_read.max_val()
+            let mx2 = s.tel.disk.hist_write.max_val()
+            let mx = if mx1 > mx2 { mx1 } else { mx2 }
+            let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+            v.canvas_static("ov_dsk_hist", ui.Size { w: hw, h: 34.0 }) { mut c =>
+                paint_dual_chart(mut c, hw, 34.0, s.tel.disk.hist_read, s.tel.disk.hist_write, scale, p.amber, p.pink, p.grid)
+            }
+            let vfoot = if s.tel.disk.volumes.len() > 0u64 {
+                let vol = s.tel.disk.volumes[0u64]
+                "${truncate_label(vol.name, 16u64)} · ${fmt_bytes(vol.used_bytes, s.cfg.base_1024)} of ${fmt_bytes(vol.total_bytes, s.cfg.base_1024)}"
+            } else {
+                "No mounted volumes"
+            }
+            mw_text(mut v, "ov_dsk_foot", vfoot, 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+    }
+
+    // Row 3: GPU + Battery
+    v.row("ov_r3", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "ov_gpu", "GPU", p.purple, p) { mut v =>
+            v.row("ov_gpu_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.canvas_static("ov_gpu_tacho", ui.Size { w: 62.0, h: 38.0 }) { mut c =>
+                    paint_tachometer(mut c, 62.0, 38.0, s.tel.gpu.util_pct.to_f32(), p.purple, p.track)
+                }
+                mw_text(mut v, "ov_gpu_pct", if s.tel.gpu.valid { fmt_pct(s.tel.gpu.util_pct) } else { "N/A" }, 21.0, ui.FACE_SEMIBOLD, p.text)
+                v.space()
+                let gsub = if s.tel.gpu.core_count > 0u64 { "${s.tel.gpu.core_count} cores" } else { "Unified" }
+                mw_text(mut v, "ov_gpu_sub", gsub, 10.5, ui.FACE_MEDIUM, p.faint)
+            }
+            v.canvas_static("ov_gpu_hist", ui.Size { w: hw, h: 38.0 }) { mut c =>
+                paint_area_chart(mut c, hw, 38.0, s.tel.gpu.hist_util, 100.0, p.purple, p.grid)
+            }
+            mw_text(mut v, "ov_gpu_foot", "Renderer ${fmt_pct(s.tel.gpu.renderer_pct)} · Tiler ${fmt_pct(s.tel.gpu.tiler_pct)}", 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+
+        mw_card(mut v, "ov_bat", "BATTERY", p.green, p) { mut v =>
+            if s.tel.bat.present {
+                let bcol = if s.tel.bat.is_charging { p.green } else if s.tel.bat.pct <= 15.0 { p.red } else if s.tel.bat.pct <= 30.0 { p.amber } else { p.green }
+                v.row("ov_bat_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    v.canvas_static("ov_bat_ring", ui.Size { w: 42.0, h: 42.0 }) { mut c =>
+                        paint_ring_gauge(mut c, 42.0, 42.0, s.tel.bat.pct.to_f32(), bcol, p.track, 5.0)
+                    }
+                    mw_text(mut v, "ov_bat_pct", fmt_pct(s.tel.bat.pct), 21.0, ui.FACE_SEMIBOLD, p.text)
+                    v.space()
+                    v.col("ov_bat_col", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
+                        mw_text(mut v, "ov_bat_st", s.tel.bat.state_text, 11.0, ui.FACE_MEDIUM, p.text)
+                        let rem = if s.tel.bat.is_charging {
+                            "To full ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                        } else if s.tel.bat.external_connected {
+                            "Plugged in"
+                        } else {
+                            "Left ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                        }
+                        mw_text(mut v, "ov_bat_rem", rem, 10.0, ui.FACE_REGULAR, p.muted)
+                    }
+                }
+                draw_pct_bar(mut v, "ov_bat_bar", hw, 6.0, s.tel.bat.pct.to_f32(), bcol, p.track)
+                let bt = if s.tel.bat.temp_c > 0.0 { "Temp ${fmt_temp(s.tel.bat.temp_c, s.cfg.temp_unit)}" } else { "Temp —" }
+                mw_text(mut v, "ov_bat_foot", "Health ${fmt_pct_1(s.tel.bat.health_pct)} · ${bt} · ${s.tel.bat.cycle_count} cycles", 10.5, ui.FACE_MEDIUM, p.faint)
+            } else {
+                mw_text(mut v, "ov_bat_none_t", "Running on AC power", 14.0, ui.FACE_MEDIUM, p.text)
+                mw_text(mut v, "ov_bat_none_s", "No internal battery detected on this Mac.", 11.0, ui.FACE_REGULAR, p.muted)
+                let hh = hottest_temp_c(s)
+                mw_text(mut v, "ov_bat_none_t2", if hh > 0.0 { "Hottest sensor ${fmt_temp(hh, s.cfg.temp_unit)}" } else { "Sensors unavailable" }, 11.0, ui.FACE_TABULAR_MONO, p.pink)
+            }
+        }
+    }
+
+    // Row 4: compact status strip
+    let hottest = hottest_temp_c(s)
+    let conn: u64 = 0u64
+    for d in s.tel.bt { if d.connected { conn += 1u64 } }
+    let fan_big = if s.tel.fans.len() > 0u64 { "${fmt_fixed(s.tel.fans[0u64].actual_rpm, 0u32)} RPM" } else { "Passive" }
+    let fan_small = if s.tel.fans.len() > 0u64 { s.tel.fans[0u64].name } else { "No fans" }
+    mw_card(mut v, "ov_strip", "", p.blue, p) { mut v =>
+        v.row("ov_strip_r", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            mw_strip_cell(mut v, "ov_cell_sen", "SENSORS", if hottest > 0.0 { fmt_temp(hottest, s.cfg.temp_unit) } else { "—" }, thermal_state_label(s.tel.thermal_state), p.pink, p)
+            mw_strip_cell(mut v, "ov_cell_fan", "FANS", fan_big, fan_small, p.cyan, p)
+            mw_strip_cell(mut v, "ov_cell_bt", "BLUETOOTH", "${conn} on", "${s.tel.bt.len()} paired", p.purple, p)
+            mw_strip_cell(mut v, "ov_cell_clk", "CLOCK", s.tel.local_clock.time_str, s.tel.local_clock.date_str, p.text, p)
+        }
+    }
+}
+
+// ── Module detail pages ────────────────────────────────────────────────────
+
+priv fn draw_cpu_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let sub = if s.tel.cpu.brand.len() > 0u64 { s.tel.cpu.brand } else { "${s.tel.cpu.core_count} cores" }
+    mw_page_head(mut v, MOD_CPU, "CPU", sub, theme, p)
+    mw_card(mut v, "cp_hero", "UTILIZATION", p.blue, p) { mut v =>
+        v.row("cp_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.canvas_static("cp_ring", ui.Size { w: 64.0, h: 64.0 }) { mut c =>
+                paint_ring_gauge(mut c, 64.0, 64.0, s.tel.cpu.total_pct.to_f32(), p.blue, p.track, 7.0)
+            }
+            mw_text(mut v, "cp_pct", fmt_pct(s.tel.cpu.total_pct), 32.0, ui.FACE_SEMIBOLD, p.text)
+            v.space()
+            v.col("cp_bd", ui.Box { gap: 2.0, w: .Fixed(210.0) }) { mut v =>
+                mw_kv(mut v, "cp_u", "User", fmt_pct(s.tel.cpu.user_pct), p.blue, p, 19.0)
+                mw_kv(mut v, "cp_s", "System", fmt_pct(s.tel.cpu.sys_pct), p.pink, p, 19.0)
+                mw_kv(mut v, "cp_i", "Idle", fmt_pct(s.tel.cpu.idle_pct), p.faint, p, 19.0)
+            }
+        }
+        v.canvas_static("cp_hist", ui.Size { w: fw, h: 100.0 }) { mut c =>
+            paint_area_chart(mut c, fw, 100.0, s.tel.cpu.hist_total, 100.0, p.blue, p.grid)
+        }
+        mw_text(mut v, "cp_foot", "${s.tel.cpu.core_count} logical · ${s.tel.cpu.physical_cores} physical (${s.tel.cpu.e_cores}E + ${s.tel.cpu.p_cores}P) · ${fmt_freq_mhz(s.tel.cpu.freq_mhz)}", 11.0, ui.FACE_MEDIUM, p.muted)
+    }
+    if s.tel.cpu.core_pct.len() > 0u64 {
+        mw_card(mut v, "cp_cores", "CORE UTILIZATION", p.pink, p) { mut v =>
+            draw_core_bars(mut v, "cp_core_bars", fw, 84.0, s.tel.cpu.core_pct, s.tel.cpu.core_kind, p)
+            mw_text(mut v, "cp_cores_foot", "P-cores: blood red · Efficiency cores: rose", 10.5, ui.FACE_MEDIUM, p.faint)
+        }
+    }
+    v.row("cp_lower", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "cp_det", "DETAILS", p.amber, p) { mut v =>
+            mw_kv(mut v, "cp_load", "Load average", "${fmt_fixed(s.tel.cpu.load1, 2u32)} · ${fmt_fixed(s.tel.cpu.load5, 2u32)} · ${fmt_fixed(s.tel.cpu.load15, 2u32)}", p.text, p, 20.0)
+            mw_kv(mut v, "cp_up", "Uptime", fmt_uptime(s.tel.cpu.uptime_sec), p.text, p, 20.0)
+            mw_kv(mut v, "cp_freq", "Frequency", fmt_freq_mhz(s.tel.cpu.freq_mhz), p.text, p, 20.0)
+            mw_kv(mut v, "cp_threads", "Threads", "${s.tel.cpu.core_count}", p.text, p, 20.0)
+        }
+        mw_card(mut v, "cp_procs", "TOP PROCESSES", p.blue, p) { mut v =>
+            let lim = if s.tel.top_cpu.len() > 6u64 { 6u64 } else { s.tel.top_cpu.len() }
+            if lim == 0u64 {
+                mw_text(mut v, "cp_procs_e", "No process data yet.", 11.0, ui.FACE_REGULAR, p.muted)
+            }
+            for i in 0..lim {
+                let pr = s.tel.top_cpu[i]
+                v.row_ix(i, ui.Box { h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+                    mw_text(mut v, "cp_pn_${i}", truncate_label(pr.name, 20u64), 11.0, ui.FACE_REGULAR, p.text)
+                    v.space()
+                    mw_text(mut v, "cp_pv_${i}", "${fmt_fixed(pr.cpu_pct, 1u32)}%", 11.0, ui.FACE_TABULAR_MONO, p.blue)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_gpu_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let sub = if s.tel.gpu.name.len() > 0u64 { s.tel.gpu.name } else { "Graphics" }
+    mw_page_head(mut v, MOD_GPU, "GPU", sub, theme, p)
+    mw_card(mut v, "gp_hero", "UTILIZATION", p.purple, p) { mut v =>
+        v.row("gp_top", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            v.canvas_static("gp_tacho", ui.Size { w: 108.0, h: 68.0 }) { mut c =>
+                paint_tachometer(mut c, 108.0, 68.0, s.tel.gpu.util_pct.to_f32(), p.purple, p.track)
+            }
+            mw_text(mut v, "gp_pct", if s.tel.gpu.valid { fmt_pct(s.tel.gpu.util_pct) } else { "N/A" }, 32.0, ui.FACE_SEMIBOLD, p.text)
+            v.space()
+            v.col("gp_facts", ui.Box { gap: 2.0, w: .Fixed(220.0) }) { mut v =>
+                let cinfo = if s.tel.gpu.core_count > 0u64 { "${s.tel.gpu.core_count} GPU cores" } else { "Integrated / Unified" }
+                mw_kv(mut v, "gp_f_cores", "Cores", cinfo, p.purple, p, 19.0)
+                mw_kv(mut v, "gp_f_clk", "Core clock", fmt_freq_mhz(s.tel.gpu.freq_mhz), p.text, p, 19.0)
+                mw_kv(mut v, "gp_f_mem", "In use memory", fmt_bytes(s.tel.gpu.mem_used_bytes, true), p.text, p, 19.0)
+            }
+        }
+        v.canvas_static("gp_hist", ui.Size { w: fw, h: 96.0 }) { mut c =>
+            paint_area_chart(mut c, fw, 96.0, s.tel.gpu.hist_util, 100.0, p.purple, p.grid)
+        }
+    }
+    mw_card(mut v, "gp_pipe", "PIPELINE & MEMORY", p.cyan, p) { mut v =>
+        mw_kv(mut v, "gp_r", "Renderer", fmt_pct(s.tel.gpu.renderer_pct), p.purple, p, 20.0)
+        draw_pct_bar(mut v, "gp_r_bar", fw, 5.0, s.tel.gpu.renderer_pct.to_f32(), p.purple, p.track)
+        mw_kv(mut v, "gp_t", "Tiler", fmt_pct(s.tel.gpu.tiler_pct), p.cyan, p, 20.0)
+        draw_pct_bar(mut v, "gp_t_bar", fw, 5.0, s.tel.gpu.tiler_pct.to_f32(), p.cyan, p.track)
+        mw_kv(mut v, "gp_alloc", "Allocated memory", fmt_bytes(s.tel.gpu.mem_alloc_bytes, true), p.text, p, 20.0)
+        if s.tel.gpu.temp_c > 0.0 {
+            mw_kv(mut v, "gp_temp", "Temperature", fmt_temp(s.tel.gpu.temp_c, s.cfg.temp_unit), p.text, p, 20.0)
+        }
+    }
+}
+
+priv fn draw_ram_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let sub = "${fmt_bytes(s.tel.ram.used_bytes, true)} of ${fmt_bytes(s.tel.ram.total_bytes, true)}"
+    mw_page_head(mut v, MOD_RAM, "Memory", sub, theme, p)
+    mw_card(mut v, "rp_hero", "MEMORY PRESSURE", p.pink, p) { mut v =>
+        v.row("rp_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            mw_text(mut v, "rp_pct", fmt_pct(s.tel.ram.used_pct), 30.0, ui.FACE_SEMIBOLD, p.text)
+            let tone = match s.tel.ram.pressure_level {
+                1u32 => ui.kit.BadgeTone.Warn
+                2u32 => ui.kit.BadgeTone.Danger
+                _ => ui.kit.BadgeTone.Ok
+            }
+            ui.kit.badge(mut v, "rp_badge", "Pressure: ${pressure_level_label(s.tel.ram.pressure_level)}", tone, theme)
+            v.space()
+            mw_text(mut v, "rp_swap", "Swap ${fmt_bytes(s.tel.ram.swap_used_bytes, true)} / ${fmt_bytes(s.tel.ram.swap_total_bytes, true)}", 11.0, ui.FACE_TABULAR_MONO, p.muted)
+        }
+        draw_memory_bar(
+            mut v, "rp_bar", fw, 14.0,
+            s.tel.ram.total_bytes, s.tel.ram.app_bytes, s.tel.ram.wired_bytes,
+            s.tel.ram.compressed_bytes, s.tel.ram.cached_bytes, p,
+        )
+        v.row("rp_leg", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            mw_legend(mut v, "rp_lg_app", "App", p.blue, p)
+            mw_legend(mut v, "rp_lg_wir", "Wired", p.amber, p)
+            mw_legend(mut v, "rp_lg_cmp", "Compressed", p.purple, p)
+            mw_legend(mut v, "rp_lg_cch", "Cached", p.green, p)
+        }
+        v.canvas_static("rp_hist", ui.Size { w: fw, h: 92.0 }) { mut c =>
+            let col = match s.tel.ram.pressure_level { 1u32 => p.amber, 2u32 => p.red, _ => p.pink }
+            paint_area_chart(mut c, fw, 92.0, s.tel.ram.hist_used, 100.0, col, p.grid)
+        }
+    }
+    v.row("rp_lower", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "rp_bd", "BREAKDOWN", p.amber, p) { mut v =>
+            mw_kv(mut v, "rp_app", "App memory", fmt_bytes(s.tel.ram.app_bytes, true), p.blue, p, 20.0)
+            mw_kv(mut v, "rp_wir", "Wired memory", fmt_bytes(s.tel.ram.wired_bytes, true), p.amber, p, 20.0)
+            mw_kv(mut v, "rp_cmp", "Compressed", fmt_bytes(s.tel.ram.compressed_bytes, true), p.purple, p, 20.0)
+            mw_kv(mut v, "rp_cch", "Cached files", fmt_bytes(s.tel.ram.cached_bytes, true), p.green, p, 20.0)
+            mw_kv(mut v, "rp_free", "Free", fmt_bytes(s.tel.ram.free_bytes, true), p.text, p, 20.0)
+        }
+        mw_card(mut v, "rp_procs", "TOP PROCESSES", p.pink, p) { mut v =>
+            let lim = if s.tel.top_ram.len() > 6u64 { 6u64 } else { s.tel.top_ram.len() }
+            if lim == 0u64 {
+                mw_text(mut v, "rp_procs_e", "No process data yet.", 11.0, ui.FACE_REGULAR, p.muted)
+            }
+            for i in 0..lim {
+                let pr = s.tel.top_ram[i]
+                v.row_ix(i, ui.Box { h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+                    mw_text(mut v, "rp_pn_${i}", truncate_label(pr.name, 20u64), 11.0, ui.FACE_REGULAR, p.text)
+                    v.space()
+                    mw_text(mut v, "rp_pv_${i}", fmt_bytes_short(pr.mem_bytes, true), 11.0, ui.FACE_TABULAR_MONO, p.pink)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_disk_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    mw_page_head(mut v, MOD_DISK, "Disk", "Storage & throughput", theme, p)
+    mw_card(mut v, "dk_io", "THROUGHPUT", p.amber, p) { mut v =>
+        v.row("dk_top", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+            v.col("dk_r", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                mw_text(mut v, "dk_rl", "READ", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                mw_text(mut v, "dk_rv", fmt_speed(s.tel.disk.read_bps, false, s.cfg.base_1024), 24.0, ui.FACE_TABULAR_MONO, p.amber)
+            }
+            v.col("dk_w", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                mw_text(mut v, "dk_wl", "WRITE", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                mw_text(mut v, "dk_wv", fmt_speed(s.tel.disk.write_bps, false, s.cfg.base_1024), 24.0, ui.FACE_TABULAR_MONO, p.pink)
+            }
+            v.space()
+            mw_text(mut v, "dk_iops", "IOPS ${fmt_fixed(s.tel.disk.read_iops, 0u32)} R / ${fmt_fixed(s.tel.disk.write_iops, 0u32)} W", 11.0, ui.FACE_TABULAR_MONO, p.muted)
+        }
+        let mx1 = s.tel.disk.hist_read.max_val()
+        let mx2 = s.tel.disk.hist_write.max_val()
+        let mx = if mx1 > mx2 { mx1 } else { mx2 }
+        let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+        v.canvas_static("dk_hist", ui.Size { w: fw, h: 96.0 }) { mut c =>
+            paint_dual_chart(mut c, fw, 96.0, s.tel.disk.hist_read, s.tel.disk.hist_write, scale, p.amber, p.pink, p.grid)
+        }
+        mw_text(mut v, "dk_total", "Total read ${fmt_bytes(s.tel.disk.total_read_bytes, s.cfg.base_1024)} · written ${fmt_bytes(s.tel.disk.total_write_bytes, s.cfg.base_1024)}", 11.0, ui.FACE_MEDIUM, p.muted)
+    }
+    mw_card(mut v, "dk_vols", "VOLUMES", p.cyan, p) { mut v =>
+        let n = if s.tel.disk.volumes.len() > 4u64 { 4u64 } else { s.tel.disk.volumes.len() }
+        if n == 0u64 {
+            mw_text(mut v, "dk_vols_e", "No mounted volumes found.", 11.0, ui.FACE_REGULAR, p.muted)
+        }
+        for i in 0..n {
+            let vol = s.tel.disk.volumes[i]
+            let pct: f64 = if vol.total_bytes > 0u64 { vol.used_bytes.to_f64() * 100.0 / vol.total_bytes.to_f64() } else { 0.0 }
+            let col = if pct >= 90.0 { p.red } else if pct >= 75.0 { p.amber } else { p.green }
+            v.col("dk_vol_${i}", ui.Box { gap: 6.0 }) { mut v =>
+                v.row("dk_vol_h_${i}", ui.Box { align: .Center }) { mut v =>
+                    mw_text(mut v, "dk_vol_n_${i}", truncate_label(vol.name, 26u64), 12.5, ui.FACE_SEMIBOLD, p.text)
+                    v.space()
+                    mw_text(mut v, "dk_vol_fs_${i}", "${vol.fs_type} · ${vol.smart}", 10.0, ui.FACE_REGULAR, p.faint)
+                }
+                draw_pct_bar(mut v, "dk_vol_b_${i}", fw, 6.0, pct.to_f32(), col, p.track)
+                v.row("dk_vol_m_${i}", ui.Box { align: .Center }) { mut v =>
+                    mw_text(mut v, "dk_vol_u_${i}", "${fmt_bytes(vol.used_bytes, s.cfg.base_1024)} used", 10.5, ui.FACE_MEDIUM, p.muted)
+                    v.space()
+                    mw_text(mut v, "dk_vol_p_${i}", "${fmt_pct(pct)} · ${fmt_bytes(vol.free_bytes, s.cfg.base_1024)} free", 10.5, ui.FACE_TABULAR_MONO, p.muted)
+                }
+            }
+            if i + 1u64 < n {
+                let div_st = v.style(ui.Style { bg: .Some(p.border) })
+                v.rect("dk_vol_div_${i}", ui.Box { h: .Fixed(1.0), style: div_st })
+            }
+        }
+    }
+}
+
+priv fn draw_net_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let sub = if s.tel.net.active_iface.len() > 0u64 {
+        if s.tel.net.wifi_connected { "${s.tel.net.active_iface} · ${s.tel.net.wifi_ssid}" } else { s.tel.net.active_iface }
+    } else {
+        "Disconnected"
+    }
+    mw_page_head(mut v, MOD_NETWORK, "Network", sub, theme, p)
+    mw_card(mut v, "nt_hero", "TRAFFIC", p.cyan, p) { mut v =>
+        v.row("nt_top", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+            v.col("nt_dn", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                mw_text(mut v, "nt_dnl", "DOWNLOAD", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                mw_text(mut v, "nt_dnv", fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024), 24.0, ui.FACE_TABULAR_MONO, p.cyan)
+            }
+            v.col("nt_up", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                mw_text(mut v, "nt_upl", "UPLOAD", 9.5, ui.FACE_SEMIBOLD, p.faint)
+                mw_text(mut v, "nt_upv", fmt_speed(s.tel.net.tx_bps, s.cfg.net_bits, s.cfg.base_1024), 24.0, ui.FACE_TABULAR_MONO, p.pink)
+            }
+            v.space()
+            mw_text(mut v, "nt_pps", "${fmt_fixed(s.tel.net.rx_pps, 0u32)} / ${fmt_fixed(s.tel.net.tx_pps, 0u32)} pps", 11.0, ui.FACE_TABULAR_MONO, p.muted)
+        }
+        let mx1 = s.tel.net.hist_rx.max_val()
+        let mx2 = s.tel.net.hist_tx.max_val()
+        let mx = if mx1 > mx2 { mx1 } else { mx2 }
+        let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+        v.canvas_static("nt_hist", ui.Size { w: fw, h: 96.0 }) { mut c =>
+            paint_dual_chart(mut c, fw, 96.0, s.tel.net.hist_rx, s.tel.net.hist_tx, scale, p.cyan, p.pink, p.grid)
+        }
+        mw_text(mut v, "nt_total", "Total received ${fmt_bytes(s.tel.net.total_rx_bytes, s.cfg.base_1024)} · sent ${fmt_bytes(s.tel.net.total_tx_bytes, s.cfg.base_1024)}", 11.0, ui.FACE_MEDIUM, p.muted)
+    }
+    v.row("nt_lower", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "nt_conn", "CONNECTION", p.cyan, p) { mut v =>
+            mw_kv(mut v, "nt_ip4", "Local IPv4", if s.tel.net.local_ipv4.len() > 0u64 { s.tel.net.local_ipv4 } else { "—" }, p.text, p, 20.0)
+            if s.cfg.public_ip_enabled {
+                let pip = if s.tel.net.public_ipv4.len() > 0u64 { s.tel.net.public_ipv4 } else { "Fetching…" }
+                mw_kv(mut v, "nt_ipub", "Public IP", pip, p.text, p, 20.0)
+            } else {
+                mw_kv(mut v, "nt_ipub", "Public IP", "Disabled", p.faint, p, 20.0)
+            }
+            if s.tel.net.wifi_connected {
+                mw_kv(mut v, "nt_wifi", "Wi-Fi", "${s.tel.net.wifi_band} · Ch ${s.tel.net.wifi_channel}", p.text, p, 20.0)
+                mw_kv(mut v, "nt_rssi", "Signal / Noise", "${s.tel.net.wifi_rssi} / ${s.tel.net.wifi_noise} dBm", p.text, p, 20.0)
+                mw_kv(mut v, "nt_rate", "Link rate", "${fmt_fixed(s.tel.net.wifi_tx_rate_mbps, 0u32)} Mbps", p.text, p, 20.0)
+            } else {
+                mw_kv(mut v, "nt_wifi", "Wi-Fi", "Not connected", p.faint, p, 20.0)
+            }
+        }
+        mw_card(mut v, "nt_ifs", "INTERFACES", p.pink, p) { mut v =>
+            let n = if s.tel.net.ifaces.len() > 6u64 { 6u64 } else { s.tel.net.ifaces.len() }
+            if n == 0u64 {
+                mw_text(mut v, "nt_ifs_e", "No interfaces reported.", 11.0, ui.FACE_REGULAR, p.muted)
+            }
+            for i in 0..n {
+                let it = s.tel.net.ifaces[i]
+                let ip_s = if it.ipv4.len() > 0u64 { it.ipv4 } else { "link" }
+                mw_kv(mut v, "nt_if_${i}", "${it.name} (${it.kind})", ip_s, if it.is_up { p.green } else { p.faint }, p, 20.0)
+            }
+        }
+    }
+}
+
+priv fn draw_bat_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    mw_page_head(mut v, MOD_BATTERY, "Battery", s.tel.bat.state_text, theme, p)
+    if !s.tel.bat.present {
+        mw_card(mut v, "bt_none", "POWER SOURCE", p.green, p) { mut v =>
+            mw_text(mut v, "bt_none_t", "Running on AC power", 15.0, ui.FACE_MEDIUM, p.text)
+            mw_text(mut v, "bt_none_s", "No internal battery was detected on this Mac.", 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        return
+    }
+    let col = if s.tel.bat.is_charging { p.green } else if s.tel.bat.pct <= 15.0 { p.red } else if s.tel.bat.pct <= 30.0 { p.amber } else { p.green }
+    mw_card(mut v, "bt_hero", "CHARGE", p.green, p) { mut v =>
+        v.row("bt_top", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            v.canvas_static("bt_ring", ui.Size { w: 70.0, h: 70.0 }) { mut c =>
+                paint_ring_gauge(mut c, 70.0, 70.0, s.tel.bat.pct.to_f32(), col, p.track, 7.5)
+            }
+            mw_text(mut v, "bt_pct", fmt_pct(s.tel.bat.pct), 32.0, ui.FACE_SEMIBOLD, p.text)
+            v.space()
+            v.col("bt_info", ui.Box { gap: 2.0, w: .Hug }) { mut v =>
+                let rem_lbl = if s.tel.bat.fully_charged {
+                    "Fully charged"
+                } else if s.tel.bat.is_charging {
+                    "To full: ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                } else if s.tel.bat.external_connected {
+                    "Connected to AC"
+                } else {
+                    "Remaining: ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                }
+                mw_text(mut v, "bt_rem", rem_lbl, 12.0, ui.FACE_MEDIUM, p.text)
+                mw_text(mut v, "bt_state", s.tel.bat.state_text, 11.0, ui.FACE_REGULAR, p.muted)
+            }
+        }
+        draw_pct_bar(mut v, "bt_bar", fw, 8.0, s.tel.bat.pct.to_f32(), col, p.track)
+    }
+    v.row("bt_lower", ui.Box { gap: 16.0 }) { mut v =>
+        mw_card(mut v, "bt_health", "HEALTH & CAPACITY", p.pink, p) { mut v =>
+            mw_kv(mut v, "bt_hth", "Health", fmt_pct_1(s.tel.bat.health_pct), p.text, p, 20.0)
+            mw_kv(mut v, "bt_cyc", "Cycle count", "${s.tel.bat.cycle_count}", p.text, p, 20.0)
+            mw_kv(mut v, "bt_cap", "Capacity", "${s.tel.bat.current_capacity_mah} mAh of ${s.tel.bat.max_capacity_mah} mAh", p.text, p, 20.0)
+            mw_kv(mut v, "bt_des", "Design capacity", "${s.tel.bat.design_capacity_mah} mAh", p.text, p, 20.0)
+        }
+        mw_card(mut v, "bt_elec", "ELECTRICAL", p.amber, p) { mut v =>
+            mw_kv(mut v, "bt_pow", "Power draw", "${fmt_fixed(s.tel.bat.power_w, 2u32)} W", p.text, p, 20.0)
+            mw_kv(mut v, "bt_vol", "Voltage", "${fmt_fixed(s.tel.bat.voltage_v, 2u32)} V", p.text, p, 20.0)
+            mw_kv(mut v, "bt_amp", "Current", "${fmt_fixed(s.tel.bat.amperage_a, 2u32)} A", p.text, p, 20.0)
+            if s.tel.bat.temp_c > 0.0 {
+                mw_kv(mut v, "bt_tmp", "Temperature", fmt_temp(s.tel.bat.temp_c, s.cfg.temp_unit), p.text, p, 20.0)
+            }
+            if s.tel.bat.adapter_watts > 0u64 {
+                mw_kv(mut v, "bt_adp", "Power adapter", "${s.tel.bat.adapter_watts} W", p.text, p, 20.0)
+            }
+        }
+    }
+}
+
+priv fn draw_sensors_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let tstate = thermal_state_label(s.tel.thermal_state)
+    mw_page_head(mut v, MOD_SENSORS, "Sensors", "Thermal state: ${tstate}", theme, p)
+    let hottest: f64 = 0.0
+    for e in s.tel.sensors { if e.kind == 0u32 && e.value > hottest { hottest = e.value } }
+    mw_card(mut v, "sn_hero", "TEMPERATURE", p.red, p) { mut v =>
+        v.row("sn_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            mw_text(mut v, "sn_max", if hottest > 0.0 { fmt_temp(hottest, s.cfg.temp_unit) } else { "—" }, 30.0, ui.FACE_SEMIBOLD, p.text)
+            let tone = match s.tel.thermal_state {
+                0u32 => ui.kit.BadgeTone.Ok
+                1u32 => ui.kit.BadgeTone.Warn
+                _ => ui.kit.BadgeTone.Danger
+            }
+            ui.kit.badge(mut v, "sn_badge", tstate, tone, theme)
+            v.space()
+            mw_text(mut v, "sn_count", "${s.tel.sensors.len()} live sensors", 11.0, ui.FACE_TABULAR_MONO, p.muted)
+        }
+        v.canvas_static("sn_hist", ui.Size { w: fw, h: 84.0 }) { mut c =>
+            paint_area_chart(mut c, fw, 84.0, s.tel.sensor_hist, 100.0, p.red, p.grid)
+        }
+    }
+    mw_card(mut v, "sn_list", "LIVE SENSORS", p.amber, p) { mut v =>
+        let n = if s.tel.sensors.len() > 14u64 { 14u64 } else { s.tel.sensors.len() }
+        if n == 0u64 {
+            mw_text(mut v, "sn_list_e", "No direct hardware thermal sensors exposed by this Mac.", 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        for i in 0..n {
+            let se = s.tel.sensors[i]
+            let col = if se.kind == 0u32 {
+                if se.value >= 85.0 { p.red } else if se.value >= 70.0 { p.amber } else { p.green }
+            } else {
+                p.cyan
+            }
+            mw_kv(mut v, "sn_${i}", truncate_label(se.name, 36u64), fmt_sensor(se.value, se.kind, s.cfg.temp_unit), col, p, 21.0)
+        }
+    }
+}
+
+priv fn draw_fans_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let sub = if s.tel.fans.len() == 0u64 { "Passive cooling" } else { "${s.tel.fans.len()} fan(s)" }
+    mw_page_head(mut v, MOD_FANS, "Fans", sub, theme, p)
+    if s.tel.fans.len() == 0u64 {
+        mw_card(mut v, "fn_none", "COOLING", p.cyan, p) { mut v =>
+            mw_text(mut v, "fn_none_t", "No fans detected", 15.0, ui.FACE_MEDIUM, p.text)
+            mw_text(mut v, "fn_none_s", "This Mac uses passive cooling or does not expose SMC fan registers.", 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        return
+    }
+    for i in 0..s.tel.fans.len() {
+        let f = s.tel.fans[i]
+        let mx = if f.max_rpm > 0.0 { f.max_rpm } else { 6000.0 }
+        let pct = clamp_f32((f.actual_rpm * 100.0 / mx).to_f32(), 0.0, 100.0)
+        mw_card(mut v, "fn_${i}", f.name, p.cyan, p) { mut v =>
+            v.row("fn_r_${i}", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.canvas_static("fn_g_${i}", ui.Size { w: 84.0, h: 54.0 }) { mut c =>
+                    paint_tachometer(mut c, 84.0, 54.0, pct, p.cyan, p.track)
+                }
+                mw_text(mut v, "fn_rpm_${i}", "${fmt_fixed(f.actual_rpm, 0u32)} RPM", 24.0, ui.FACE_TABULAR_MONO, p.cyan)
+                v.space()
+                ui.kit.badge(mut v, "fn_mode_${i}", if f.mode == 0u32 { "Auto" } else { "Manual" }, .Neutral, theme)
+            }
+            mw_kv(mut v, "fn_rng_${i}", "Range", "${fmt_fixed(f.min_rpm, 0u32)} – ${fmt_fixed(f.max_rpm, 0u32)} RPM", p.text, p, 20.0)
+            mw_kv(mut v, "fn_tgt_${i}", "Target", "${fmt_fixed(f.target_rpm, 0u32)} RPM", p.text, p, 20.0)
+        }
+    }
+}
+
+priv fn draw_bt_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    let fw = mw_full_w(mut v)
+    let conn: u64 = 0u64
+    for d in s.tel.bt { if d.connected { conn += 1u64 } }
+    mw_page_head(mut v, MOD_BLUETOOTH, "Bluetooth", "${conn} connected · ${s.tel.bt.len()} paired", theme, p)
+    mw_card(mut v, "bl_list", "DEVICES", p.pink, p) { mut v =>
+        let n = if s.tel.bt.len() > 8u64 { 8u64 } else { s.tel.bt.len() }
+        if n == 0u64 {
+            mw_text(mut v, "bl_list_e", "Scanning Bluetooth devices… open the Bluetooth popup and click Refresh.", 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        for i in 0..n {
+            let d = s.tel.bt[i]
+            v.col("bl_d_${i}", ui.Box { gap: 4.0 }) { mut v =>
+                v.row("bl_h_${i}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    let dot_st = v.style(ui.Style { bg: .Some(if d.connected { p.blue } else { p.faint }), radius: 4.0 })
+                    v.rect("bl_dot_${i}", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
+                    mw_text(mut v, "bl_n_${i}", truncate_label(d.name, 34u64), 12.5, ui.FACE_MEDIUM, p.text)
+                    let ks = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.5, ui.FACE_REGULAR) })
+                    v.text("bl_k_${i}", bt_kind_label(d.minor_kind), ks)
+                    v.space()
+                    if d.battery_pct >= 0i32 {
+                        let bc = if d.battery_pct <= 20i32 { p.red } else { p.green }
+                        mw_text(mut v, "bl_p_${i}", "${d.battery_pct}%", 12.0, ui.FACE_TABULAR_MONO, bc)
+                    } else {
+                        mw_text(mut v, "bl_s_${i}", if d.connected { "Connected" } else { "Not connected" }, 11.0, ui.FACE_MEDIUM, if d.connected { p.blue } else { p.faint })
+                    }
+                }
+                if d.left_pct >= 0i32 || d.right_pct >= 0i32 || d.case_pct >= 0i32 {
+                    let lr = "L ${if d.left_pct >= 0i32 { "${d.left_pct}%" } else { "—" }} · R ${if d.right_pct >= 0i32 { "${d.right_pct}%" } else { "—" }} · Case ${if d.case_pct >= 0i32 { "${d.case_pct}%" } else { "—" }}"
+                    mw_text(mut v, "bl_lr_${i}", lr, 11.0, ui.FACE_TABULAR_MONO, p.muted)
+                } else if d.battery_pct >= 0i32 {
+                    draw_pct_bar(mut v, "bl_bar_${i}", fw, 5.0, d.battery_pct.to_f32(), if d.battery_pct <= 20i32 { p.red } else { p.green }, p.track)
+                }
+            }
+            if i + 1u64 < n {
+                let div_st = v.style(ui.Style { bg: .Some(p.border) })
+                v.rect("bl_div_${i}", ui.Box { h: .Fixed(1.0), style: div_st })
+            }
+        }
+    }
+}
+
+priv fn draw_clock_page(s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    mw_page_head(mut v, MOD_CLOCK, "Clock", s.tel.local_clock.tz_abbr, theme, p)
+    mw_card(mut v, "ck_hero", "LOCAL TIME", p.amber, p) { mut v =>
+        mw_text(mut v, "ck_time", s.tel.local_clock.time_str, 46.0, ui.FACE_TABULAR_MONO, p.text)
+        mw_text(mut v, "ck_date", "${s.tel.local_clock.date_str} · ${fmt_utc_offset(s.tel.local_clock.utc_offset_min)}", 12.0, ui.FACE_REGULAR, p.muted)
+    }
+    mw_card(mut v, "ck_world", "WORLD CLOCKS", p.cyan, p) { mut v =>
+        if s.tel.world_clocks.len() == 0u64 {
+            mw_text(mut v, "ck_world_e", "No world clocks yet. Add time zones in Settings → Clock.", 11.5, ui.FACE_REGULAR, p.muted)
+        }
+        let n = if s.tel.world_clocks.len() > 6u64 { 6u64 } else { s.tel.world_clocks.len() }
+        for i in 0..n {
+            let wc = s.tel.world_clocks[i]
+            let col = if wc.is_day { p.amber } else { p.cyan }
+            mw_kv(mut v, "ck_w_${i}", "${zone_city(wc.zone)} (${fmt_utc_offset(wc.utc_offset_min)})", wc.time_str, col, p, 24.0)
+        }
+    }
+}
+
+priv fn draw_module_page(id: u32, s: AppState, theme: ui.tokens.Theme, p: Palette, mut v: ui.View<Msg>) {
+    match id {
+        0u32 => draw_cpu_page(s, theme, p, mut v)
+        1u32 => draw_gpu_page(s, theme, p, mut v)
+        2u32 => draw_ram_page(s, theme, p, mut v)
+        3u32 => draw_disk_page(s, theme, p, mut v)
+        4u32 => draw_net_page(s, theme, p, mut v)
+        5u32 => draw_bat_page(s, theme, p, mut v)
+        6u32 => draw_sensors_page(s, theme, p, mut v)
+        7u32 => draw_fans_page(s, theme, p, mut v)
+        8u32 => draw_bt_page(s, theme, p, mut v)
+        9u32 => draw_clock_page(s, theme, p, mut v)
+        _ => draw_overview(s, theme, p, mut v)
+    }
+}
+
+// ── Window root ────────────────────────────────────────────────────────────
+
+pub fn draw_main(s: AppState, mut v: ui.View<Msg>) {
+    let dark = effective_dark(s)
+    let theme = effective_theme(s)
+    let p = palette(dark)
+    let side_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets { top: 38.0, right: 10.0, bottom: 12.0, left: 12.0 }
+    })
+    let body_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets { top: 38.0, right: 20.0, bottom: 14.0, left: 20.0 }
+    })
+    let line_st = v.style(ui.Style { bg: .Some(p.border) })
+    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let page_w = mw_page_w(mut v)
+
+    v.row("mw_root", ui.Box { h: .Fill, style: root_st }) { mut v =>
+        v.col("mw_side", ui.Box { w: .Fixed(188.0), h: .Fill, gap: 2.0, style: side_st }) { mut v =>
+            v.row("mw_brand", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets { top: 0.0, right: 0.0, bottom: 0.0, left: 3.0 } }) { mut v =>
+                draw_blood_drop(mut v, "mw_drop", 20.0, p.blue)
+                v.col("mw_brand_c", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
+                    mw_text(mut v, "mw_brand_t", "BloodStats", 14.5, ui.FACE_SEMIBOLD, p.text)
+                    mw_text(mut v, "mw_brand_s", "SYSTEM MONITOR", 8.5, ui.FACE_SEMIBOLD, p.pink)
+                }
+            }
+            v.spacer("mw_sp0", .Fill, .Fixed(10.0))
+            mw_nav(mut v, "nav_ov", "Overview", "", TAB_GENERAL, s.main_page == TAB_GENERAL, p.blue, p)
+            v.spacer("mw_sp1", .Fill, .Fixed(10.0))
+            mw_text(mut v, "mw_mods_lbl", "  MODULES", 9.5, ui.FACE_SEMIBOLD, p.faint)
+            v.spacer("mw_sp2", .Fill, .Fixed(2.0))
+            for i in 0..MOD_COUNT {
+                let id = i.to_u32()
+                mw_nav(mut v, "nav_m_${i}", module_name(id), nav_hint(id, s), id, s.main_page == id, module_color(id, p), p)
+            }
+            v.space()
+            v.rect("mw_side_line", ui.Box { h: .Fixed(1.0), style: line_st })
+            v.spacer("mw_sp3", .Fill, .Fixed(8.0))
+            let sbtn_tab = if s.main_page == TAB_GENERAL { TAB_GENERAL } else { s.main_page }
+            ui.kit.button(mut v, "mw_open_settings", "Settings…", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, theme, .OpenSettings(sbtn_tab))
+        }
+        v.rect("mw_sep", ui.Box { w: .Fixed(1.0), h: .Fill, style: line_st })
+        v.scroll("mw_scroll", ui.Box { w: .Fill, h: .Fill, style: body_st }) { mut v =>
+            v.col("mw_page", ui.Box { w: .Fixed(page_w), gap: 10.0 }) { mut v =>
+                if s.main_page == TAB_GENERAL {
+                    draw_overview(s, theme, p, mut v)
+                } else {
+                    draw_module_page(s.main_page, s, theme, p, mut v)
+                }
+            }
+        }
+    }
+}

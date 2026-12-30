@@ -1,0 +1,284 @@
+/// Typed C ABI bridge matching macos/stats_mac.h byte-for-byte.
+namespace stats
+
+@repr(C) @derive(Copy)
+pub struct CEvent {
+    pub kind: u32 = 0u32
+    pub module_id: u32 = 0u32
+    pub anchor_x: f32 = 0.0
+    pub anchor_y: f32 = 0.0
+    pub anchor_w: f32 = 0.0
+    pub anchor_h: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct CCpuSample {
+    pub core_count: u64 = 0u64
+    pub physical_cores: u64 = 0u64
+    pub p_cores: u64 = 0u64
+    pub e_cores: u64 = 0u64
+    pub uptime_sec: u64 = 0u64
+    pub freq_mhz: u64 = 0u64
+    pub total_pct: f64 = 0.0
+    pub user_pct: f64 = 0.0
+    pub sys_pct: f64 = 0.0
+    pub idle_pct: f64 = 0.0
+    pub nice_pct: f64 = 0.0
+    pub load1: f64 = 0.0
+    pub load5: f64 = 0.0
+    pub load15: f64 = 0.0
+    pub core_pct: [f64; 64] = [0.0; 64]
+    pub core_user: [f64; 64] = [0.0; 64]
+    pub core_sys: [f64; 64] = [0.0; 64]
+    pub core_kind: [u8; 64] = [0u8; 64]
+    pub valid: u32 = 0u32
+    pub _pad: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct CGpuSample {
+    pub util_pct: f64 = 0.0
+    pub renderer_pct: f64 = 0.0
+    pub tiler_pct: f64 = 0.0
+    pub temp_c: f64 = -1.0
+    pub mem_used_bytes: u64 = 0u64
+    pub mem_alloc_bytes: u64 = 0u64
+    pub core_count: u64 = 0u64
+    pub freq_mhz: u64 = 0u64
+    pub valid: u32 = 0u32
+    pub _pad: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct CRamSample {
+    pub total_bytes: u64 = 0u64
+    pub used_bytes: u64 = 0u64
+    pub app_bytes: u64 = 0u64
+    pub wired_bytes: u64 = 0u64
+    pub active_bytes: u64 = 0u64
+    pub inactive_bytes: u64 = 0u64
+    pub compressed_bytes: u64 = 0u64
+    pub purgeable_bytes: u64 = 0u64
+    pub cached_bytes: u64 = 0u64
+    pub free_bytes: u64 = 0u64
+    pub swap_total_bytes: u64 = 0u64
+    pub swap_used_bytes: u64 = 0u64
+    pub swap_free_bytes: u64 = 0u64
+    pub page_ins: u64 = 0u64
+    pub page_outs: u64 = 0u64
+    pub used_pct: f64 = 0.0
+    pub pressure_pct: f64 = 0.0
+    pub pressure_level: u32 = 0u32
+    pub valid: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct CDiskIoSample {
+    pub read_bps: f64 = 0.0
+    pub write_bps: f64 = 0.0
+    pub read_iops: f64 = 0.0
+    pub write_iops: f64 = 0.0
+    pub total_read_bytes: u64 = 0u64
+    pub total_write_bytes: u64 = 0u64
+    pub volume_count: u32 = 0u32
+    pub valid: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct CDiskVolumeInfo {
+    pub total_bytes: u64 = 0u64
+    pub free_bytes: u64 = 0u64
+    pub used_bytes: u64 = 0u64
+    pub is_root: u32 = 0u32
+    pub is_removable: u32 = 0u32
+    pub name: [u8; 64] = [0u8; 64]
+    pub mount: [u8; 128] = [0u8; 128]
+    pub fs_type: [u8; 32] = [0u8; 32]
+    pub smart: [u8; 32] = [0u8; 32]
+}
+
+@repr(C) @derive(Copy)
+pub struct CNetSample {
+    pub rx_bps: f64 = 0.0
+    pub tx_bps: f64 = 0.0
+    pub rx_pps: f64 = 0.0
+    pub tx_pps: f64 = 0.0
+    pub total_rx_bytes: u64 = 0u64
+    pub total_tx_bytes: u64 = 0u64
+    pub wifi_rssi: i32 = 0i32
+    pub wifi_noise: i32 = 0i32
+    pub wifi_tx_rate_mbps: f64 = 0.0
+    pub wifi_channel: u32 = 0u32
+    pub wifi_connected: u32 = 0u32
+    pub iface_count: u32 = 0u32
+    pub valid: u32 = 0u32
+    pub active_iface: [u8; 32] = [0u8; 32]
+    pub local_ipv4: [u8; 64] = [0u8; 64]
+    pub local_ipv6: [u8; 64] = [0u8; 64]
+    pub wifi_ssid: [u8; 64] = [0u8; 64]
+    pub wifi_band: [u8; 16] = [0u8; 16]
+    pub public_ipv4: [u8; 64] = [0u8; 64]
+}
+
+@repr(C) @derive(Copy)
+pub struct CNetIfaceInfo {
+    pub rx_bps: f64 = 0.0
+    pub tx_bps: f64 = 0.0
+    pub total_rx_bytes: u64 = 0u64
+    pub total_tx_bytes: u64 = 0u64
+    pub is_up: u32 = 0u32
+    pub is_wifi: u32 = 0u32
+    pub name: [u8; 32] = [0u8; 32]
+    pub ipv4: [u8; 64] = [0u8; 64]
+    pub kind: [u8; 24] = [0u8; 24]
+}
+
+@repr(C) @derive(Copy)
+pub struct CBatterySample {
+    pub present: u32 = 0u32
+    pub is_charging: u32 = 0u32
+    pub external_connected: u32 = 0u32
+    pub fully_charged: u32 = 0u32
+    pub pct: f64 = 0.0
+    pub health_pct: f64 = 0.0
+    pub voltage_v: f64 = 0.0
+    pub amperage_a: f64 = 0.0
+    pub power_w: f64 = 0.0
+    pub temp_c: f64 = 0.0
+    pub time_remaining_min: i64 = -1i64
+    pub cycle_count: u64 = 0u64
+    pub design_capacity_mah: u64 = 0u64
+    pub max_capacity_mah: u64 = 0u64
+    pub current_capacity_mah: u64 = 0u64
+    pub adapter_watts: u64 = 0u64
+    pub valid: u32 = 0u32
+    pub _pad: u32 = 0u32
+    pub state_text: [u8; 32] = [0u8; 32]
+}
+
+@repr(C) @derive(Copy)
+pub struct CSensorEntry {
+    pub value: f64 = 0.0
+    pub kind: u32 = 0u32
+    pub _pad: u32 = 0u32
+    pub name: [u8; 64] = [0u8; 64]
+}
+
+@repr(C) @derive(Copy)
+pub struct CFanEntry {
+    pub actual_rpm: f64 = 0.0
+    pub min_rpm: f64 = 0.0
+    pub max_rpm: f64 = 0.0
+    pub target_rpm: f64 = 0.0
+    pub mode: u32 = 0u32
+    pub _pad: u32 = 0u32
+    pub name: [u8; 32] = [0u8; 32]
+}
+
+@repr(C) @derive(Copy)
+pub struct CBtEntry {
+    pub battery_pct: i32 = -1i32
+    pub left_pct: i32 = -1i32
+    pub right_pct: i32 = -1i32
+    pub case_pct: i32 = -1i32
+    pub connected: u32 = 0u32
+    pub minor_kind: u32 = 0u32
+    pub name: [u8; 64] = [0u8; 64]
+}
+
+@repr(C) @derive(Copy)
+pub struct CProcEntry {
+    pub pid: i32 = 0i32
+    pub _pad: u32 = 0u32
+    pub cpu_pct: f64 = 0.0
+    pub mem_bytes: u64 = 0u64
+    pub name: [u8; 64] = [0u8; 64]
+}
+
+@repr(C) @derive(Copy)
+pub struct CClockInfo {
+    pub hour: i32 = 0i32
+    pub minute: i32 = 0i32
+    pub second: i32 = 0i32
+    pub is_day: i32 = 1i32
+    pub utc_offset_min: i32 = 0i32
+    pub _pad: i32 = 0i32
+    pub time_str: [u8; 32] = [0u8; 32]
+    pub date_str: [u8; 64] = [0u8; 64]
+    pub tz_abbr: [u8; 16] = [0u8; 16]
+}
+
+@repr(C) @derive(Copy)
+pub struct CWidgetRender {
+    pub module_id: u32 = 0u32
+    pub enabled: u32 = 0u32
+    pub widget_kind: u32 = 0u32
+    pub show_label: u32 = 0u32
+    pub colorize: u32 = 0u32
+    pub active: u32 = 0u32
+    pub secondary_flag: u32 = 0u32
+    pub accent_rgba: u32 = 0u32
+    pub secondary_rgba: u32 = 0u32
+    pub history_len: u32 = 0u32
+    pub primary_pct: f64 = 0.0
+    pub secondary_pct: f64 = 0.0
+    pub history: [f32; 60] = [0.0; 60]
+    pub history2: [f32; 60] = [0.0; 60]
+    pub label: [u8; 16] = [0u8; 16]
+    pub line1: [u8; 32] = [0u8; 32]
+    pub line2: [u8; 32] = [0u8; 32]
+}
+
+pub extern service StatsMac {
+    fn init() = "bstats_init"
+    fn shutdown() = "bstats_shutdown"
+    fn arm_dock_reopen() = "bstats_arm_dock_reopen"
+    fn wake_fd() -> i32 = "bstats_wake_fd"
+    fn poll_event(mut out: CEvent) -> u32 = "bstats_poll_event"
+    fn is_dark_mode() -> u32 = "bstats_is_dark_mode"
+    fn set_app_appearance(mode: u32) = "bstats_set_app_appearance"
+    fn get_launch_at_login() -> u32 = "bstats_get_launch_at_login"
+    fn set_launch_at_login(enabled: u32) -> u32 = "bstats_set_launch_at_login"
+    fn open_activity_monitor() = "bstats_open_activity_monitor"
+    fn open_network_settings() = "bstats_open_system_settings_network"
+    fn trigger_public_ip_refresh() = "bstats_trigger_public_ip_refresh"
+    fn set_public_ip_enabled(enabled: u32) = "bstats_set_public_ip_enabled"
+    fn trigger_bluetooth_refresh() = "bstats_trigger_bluetooth_refresh"
+    fn host_name(mut out: [u8]) -> u64 = "bstats_host_name"
+    fn os_version(mut out: [u8]) -> u64 = "bstats_os_version"
+    fn cpu_brand(mut out: [u8]) -> u64 = "bstats_cpu_brand"
+    fn gpu_name(mut out: [u8]) -> u64 = "bstats_gpu_name"
+    fn thermal_state() -> u32 = "bstats_thermal_state"
+    fn config_dir(mut out: [u8]) -> u64 = "bstats_config_dir"
+    fn notify(title: [u8], body: [u8]) = "bstats_notify"
+
+    fn sample_cpu(mut out: CCpuSample) = "bstats_sample_cpu"
+    fn sample_gpu(mut out: CGpuSample) = "bstats_sample_gpu"
+    fn sample_ram(mut out: CRamSample) = "bstats_sample_ram"
+    fn sample_disk_io(mut out: CDiskIoSample) = "bstats_sample_disk_io"
+    fn sample_disk_volume(index: u32, mut out: CDiskVolumeInfo) -> u32 = "bstats_sample_disk_volume"
+    fn sample_net(mut out: CNetSample) = "bstats_sample_net"
+    fn sample_net_iface(index: u32, mut out: CNetIfaceInfo) -> u32 = "bstats_sample_net_iface"
+    fn sample_battery(mut out: CBatterySample) = "bstats_sample_battery"
+    fn sample_sensors(@ptr mut out: [CSensorEntry], max_count: u32) -> u32 = "bstats_sample_sensors"
+    fn sample_fans(@ptr mut out: [CFanEntry], max_count: u32) -> u32 = "bstats_sample_fans"
+    fn sample_bluetooth(@ptr mut out: [CBtEntry], max_count: u32) -> u32 = "bstats_sample_bluetooth"
+    fn sample_procs() = "bstats_sample_procs"
+    fn get_top_cpu_proc(index: u32, mut out: CProcEntry) -> u32 = "bstats_get_top_cpu_proc"
+    fn get_top_ram_proc(index: u32, mut out: CProcEntry) -> u32 = "bstats_get_top_ram_proc"
+    fn clock_in_tz(tz: [u8], use_24h: u32, show_seconds: u32, mut out: CClockInfo) = "bstats_clock_in_tz"
+
+    fn set_combined_mode(combined: u32, paused: u32) = "bstats_set_combined_mode"
+    fn update_widget(payload: CWidgetRender) = "bstats_update_widget"
+    fn commit_widgets() = "bstats_commit_widgets"
+    fn anchor_panel_origin(module_id: u32, panel_w: f32, panel_h: f32, mut out_x: f32, mut out_y: f32) -> u32 = "bstats_anchor_panel_origin"
+    fn set_popup_active(active: u32, module_id: u32) = "bstats_set_popup_active"
+}
+
+pub fn read_str_buf(buf: Vec<u8>, len: u64) -> str {
+    let n = if len < buf.len() { len } else { buf.len() }
+    if n == 0u64 { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..n { out.push_byte(buf[i]) }
+    out.to_str() catch { _ => "" }
+}

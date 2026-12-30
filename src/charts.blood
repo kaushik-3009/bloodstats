@@ -1,0 +1,428 @@
+/// GPU-accelerated vector chart renderers built on Blood's `ui.canvas`.
+namespace stats
+
+pub struct Palette {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub track: ui.Color
+    pub grid: ui.Color
+    pub blue: ui.Color
+    pub purple: ui.Color
+    pub green: ui.Color
+    pub amber: ui.Color
+    pub red: ui.Color
+    pub cyan: ui.Color
+    pub pink: ui.Color
+}
+
+/// BloodStats palette: deep oxblood surfaces with crimson, rose, mulberry and
+/// amber accents. Field names (blue/purple/cyan/...) are stable roles: `blue` is
+/// the primary blood-red accent, `cyan` is the cool steel contrast accent.
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            bg: ui.Color.from_rgb(0x15070Bu32, 0.98)
+            surface: ui.Color.from_rgb(0x210C13u32, 0.97)
+            surface_alt: ui.Color.from_rgb(0x30131Du32, 0.96)
+            border: ui.Color.from_rgb(0xFF6B81u32, 0.20)
+            text: ui.Color.from_rgb(0xFFF1F2u32, 0.97)
+            muted: ui.Color.from_rgb(0xD6B2B8u32, 0.92)
+            faint: ui.Color.from_rgb(0xA47C85u32, 0.92)
+            track: ui.Color.from_rgb(0xFF6B81u32, 0.15)
+            grid: ui.Color.from_rgb(0xFF6B81u32, 0.11)
+            blue: ui.Color.from_rgb(0xFF2D3Fu32, 1.0)
+            purple: ui.Color.from_rgb(0xC95A96u32, 1.0)
+            green: ui.Color.from_rgb(0x3FC98Bu32, 1.0)
+            amber: ui.Color.from_rgb(0xFFB24Au32, 1.0)
+            red: ui.Color.from_rgb(0xFF1F3Du32, 1.0)
+            cyan: ui.Color.from_rgb(0x6FB3E0u32, 1.0)
+            pink: ui.Color.from_rgb(0xFF6B8Au32, 1.0)
+        }
+    } else {
+        Palette {
+            bg: ui.Color.from_rgb(0xFAF3F4u32, 0.98)
+            surface: ui.Color.from_rgb(0xFFFFFFu32, 0.99)
+            surface_alt: ui.Color.from_rgb(0xF4E5E8u32, 0.97)
+            border: ui.Color.from_rgb(0xB01030u32, 0.18)
+            text: ui.Color.from_rgb(0x2A0A10u32, 0.96)
+            muted: ui.Color.from_rgb(0x7A4A54u32, 0.95)
+            faint: ui.Color.from_rgb(0x9A6B75u32, 0.94)
+            track: ui.Color.from_rgb(0x9E1B32u32, 0.13)
+            grid: ui.Color.from_rgb(0x9E1B32u32, 0.09)
+            blue: ui.Color.from_rgb(0xD81E3Au32, 1.0)
+            purple: ui.Color.from_rgb(0xA63C7Au32, 1.0)
+            green: ui.Color.from_rgb(0x1F9D6Bu32, 1.0)
+            amber: ui.Color.from_rgb(0xD97A00u32, 1.0)
+            red: ui.Color.from_rgb(0xD0021Bu32, 1.0)
+            cyan: ui.Color.from_rgb(0x2E7FB0u32, 1.0)
+            pink: ui.Color.from_rgb(0xE0416Au32, 1.0)
+        }
+    }
+}
+
+pub fn module_color(id: u32, p: Palette) -> ui.Color {
+    match id {
+        0u32 => p.blue
+        1u32 => p.purple
+        2u32 => p.pink
+        3u32 => p.amber
+        4u32 => p.cyan
+        5u32 => p.green
+        6u32 => p.red
+        7u32 => p.cyan
+        8u32 => p.pink
+        _ => p.amber
+    }
+}
+
+priv struct LogoPt { x: f32, y: f32 }
+
+priv fn logo_bez(a: LogoPt, b: LogoPt, c: LogoPt, d: LogoPt, t: f32) -> LogoPt {
+    let u = 1.0 - t
+    let a0 = u * u * u
+    let b0 = 3.0 * u * u * t
+    let c0 = 3.0 * u * t * t
+    let d0 = t * t * t
+    LogoPt {
+        x: a0 * a.x + b0 * b.x + c0 * c.x + d0 * d.x
+        y: a0 * a.y + b0 * b.y + c0 * c.y + d0 * d.y
+    }
+}
+
+/// Blood-drop brand mark: glossy crimson drop with a heartbeat pulse line.
+pub fn draw_blood_drop(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    let s = if size < 12.0 { 12.0 } else { size }
+    v.canvas_static(key, ui.Size { w: s, h: s }) { mut c =>
+        let tip = LogoPt { x: 0.50, y: 0.03 }
+        let rs = LogoPt { x: 0.84, y: 0.60 }
+        let bot = LogoPt { x: 0.50, y: 0.94 }
+        let ls = LogoPt { x: 0.16, y: 0.60 }
+        let r1 = LogoPt { x: 0.58, y: 0.18 }
+        let r2 = LogoPt { x: 0.84, y: 0.38 }
+        let br1 = LogoPt { x: 0.84, y: 0.788 }
+        let br2 = LogoPt { x: 0.688, y: 0.94 }
+        let bl1 = LogoPt { x: 0.312, y: 0.94 }
+        let bl2 = LogoPt { x: 0.16, y: 0.788 }
+        let l1 = LogoPt { x: 0.16, y: 0.38 }
+        let l2 = LogoPt { x: 0.42, y: 0.18 }
+
+        let pts: Vec<LogoPt> = []
+        for k in 0..8u64 { pts.push(logo_bez(tip, r1, r2, rs, k.to_f32() / 8.0)) }
+        for k in 0..8u64 { pts.push(logo_bez(rs, br1, br2, bot, k.to_f32() / 8.0)) }
+        for k in 0..8u64 { pts.push(logo_bez(bot, bl1, bl2, ls, k.to_f32() / 8.0)) }
+        for k in 0..8u64 { pts.push(logo_bez(ls, l1, l2, tip, k.to_f32() / 8.0)) }
+
+        let white = ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        let c_top = ui.Color.mix_srgb(color, white, 0.22)
+        let c_bot = ui.Color.mix_srgb(color, ui.Color.from_rgb(0x3C0610u32, 1.0), 0.58)
+        let c_mid = ui.Color.mix_srgb(c_top, c_bot, 0.66)
+        let center = ui.canvas.Pt.new(s * 0.50, s * 0.63)
+        let n = pts.len()
+        for i in 0..n {
+            let p = pts[i]
+            let q = pts[(i + 1u64) % n]
+            let ta = clamp_f32((p.y - 0.03) / 0.91, 0.0, 1.0)
+            let tb = clamp_f32((q.y - 0.03) / 0.91, 0.0, 1.0)
+            let ca = ui.Color.mix_srgb(c_top, c_bot, ta)
+            let cb = ui.Color.mix_srgb(c_top, c_bot, tb)
+            c.tri(center, ui.canvas.Pt.new(s * p.x, s * p.y), ui.canvas.Pt.new(s * q.x, s * q.y), c_mid, ca, cb, 0u32)
+        }
+
+        // Glossy highlight on the upper-left side of the drop.
+        let hi_st = ui.canvas.StrokeStyle {
+            width: s * 0.062
+            ink: ui.Color.with_alpha(white, 0.48)
+            caps: ui.CAP_ROUND
+        }
+        c.arc(ui.canvas.Pt.new(s * 0.50, s * 0.62), s * 0.23, PI_F32 * 1.08, PI_F32 * 1.44, hi_st)
+
+        // Heartbeat pulse line across the drop (soft glow under a crisp stroke).
+        let glow_st = ui.canvas.StrokeStyle {
+            width: s * 0.125
+            ink: ui.Color.from_rgb(0xFF8FA0u32, 0.20)
+            caps: ui.CAP_ROUND
+        }
+        let pulse_st = ui.canvas.StrokeStyle {
+            width: s * 0.062
+            ink: ui.Color.from_rgb(0xFFF4F5u32, 0.96)
+            caps: ui.CAP_ROUND
+        }
+        let p0 = ui.canvas.Pt.new(s * 0.20, s * 0.66)
+        let p1 = ui.canvas.Pt.new(s * 0.31, s * 0.66)
+        let p2 = ui.canvas.Pt.new(s * 0.37, s * 0.74)
+        let p3 = ui.canvas.Pt.new(s * 0.44, s * 0.46)
+        let p4 = ui.canvas.Pt.new(s * 0.51, s * 0.82)
+        let p5 = ui.canvas.Pt.new(s * 0.58, s * 0.66)
+        let p6 = ui.canvas.Pt.new(s * 0.64, s * 0.66)
+        let p7 = ui.canvas.Pt.new(s * 0.80, s * 0.66)
+        c.line(p0, p1, glow_st)
+        c.line(p1, p2, glow_st)
+        c.line(p2, p3, glow_st)
+        c.line(p3, p4, glow_st)
+        c.line(p4, p5, glow_st)
+        c.line(p5, p6, glow_st)
+        c.line(p6, p7, glow_st)
+        c.line(p0, p1, pulse_st)
+        c.line(p1, p2, pulse_st)
+        c.line(p2, p3, pulse_st)
+        c.line(p3, p4, pulse_st)
+        c.line(p4, p5, pulse_st)
+        c.line(p5, p6, pulse_st)
+        c.line(p6, p7, pulse_st)
+    }
+}
+
+const PI_F32: f32 = 3.14159265
+const TAU_F32: f32 = 6.28318530
+
+/// Draws subtle horizontal gridlines and a filled area+line chart (up to 60 samples).
+/// Note: canvasCtx allows 128 triangles and 256 strokes per canvas, so we downsample to <= 32
+/// segments cleanly (64 fill tris + 32 stroke lines = well inside budget!).
+pub fn paint_area_chart(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    hist: History60,
+    max_val: f32,
+    color: ui.Color,
+    grid_color: ui.Color,
+) {
+    let pad_y: f32 = 5.0
+    let plot_h = h - pad_y * 2.0
+    let base_y = h - pad_y
+    let scale = if max_val <= 0.0001 { 1.0 } else { max_val }
+
+    // 3 subtle horizontal gridlines (25%, 50%, 75%)
+    let gst = ui.canvas.StrokeStyle { width: 0.75, ink: grid_color }
+    for g in 1..4u64 {
+        let gy = pad_y + plot_h * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(0.0, gy), ui.canvas.Pt.new(w, gy), gst)
+    }
+
+    let n = hist.len
+    if n < 2u64 { return }
+    let segs: u64 = if n > 30u64 { 30u64 } else { n }
+    let fill_top = ui.Color.with_alpha(color, 0.28)
+    let fill_bot = ui.Color.with_alpha(color, 0.03)
+    let stroke = ui.canvas.StrokeStyle { width: 1.8, ink: color }
+
+    let prev_x: f32 = 0.0
+    let prev_y: f32 = base_y
+    for i in 0..segs {
+        let src_idx = if segs == n { i } else { (i * (n - 1u64)) / (segs - 1u64) }
+        let v = clamp_f32(hist.at(src_idx) / scale, 0.0, 1.0)
+        let px = w * (i.to_f32() / (segs - 1u64).to_f32())
+        let py = base_y - v * plot_h
+        if i > 0u64 {
+            let bl = ui.canvas.Pt.new(prev_x, base_y)
+            let br = ui.canvas.Pt.new(px, base_y)
+            let tl = ui.canvas.Pt.new(prev_x, prev_y)
+            let tr = ui.canvas.Pt.new(px, py)
+            c.tri(tl, tr, br, fill_top, fill_top, fill_bot, 0u32)
+            c.tri(tl, br, bl, fill_top, fill_bot, fill_bot, 0u32)
+            c.line(tl, tr, stroke)
+        }
+        prev_x = px
+        prev_y = py
+    }
+}
+
+/// Dual-series line chart (e.g. Network Download/Upload or Disk Read/Write).
+pub fn paint_dual_chart(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    h1: History60,
+    h2: History60,
+    max_val: f32,
+    col1: ui.Color,
+    col2: ui.Color,
+    grid_color: ui.Color,
+) {
+    paint_area_chart(mut c, w, h, h1, max_val, col1, grid_color)
+    let pad_y: f32 = 5.0
+    let plot_h = h - pad_y * 2.0
+    let base_y = h - pad_y
+    let scale = if max_val <= 0.0001 { 1.0 } else { max_val }
+
+    let n = h2.len
+    if n < 2u64 { return }
+    let segs: u64 = if n > 30u64 { 30u64 } else { n }
+    let st2 = ui.canvas.StrokeStyle { width: 1.6, ink: col2 }
+    let px_prev: f32 = 0.0
+    let py_prev: f32 = base_y
+    for i in 0..segs {
+        let src_idx = if segs == n { i } else { (i * (n - 1u64)) / (segs - 1u64) }
+        let v = clamp_f32(h2.at(src_idx) / scale, 0.0, 1.0)
+        let px = w * (i.to_f32() / (segs - 1u64).to_f32())
+        let py = base_y - v * plot_h
+        if i > 0u64 {
+            c.line(ui.canvas.Pt.new(px_prev, py_prev), ui.canvas.Pt.new(px, py), st2)
+        }
+        px_prev = px
+        py_prev = py
+    }
+}
+
+/// Circular donut/ring gauge with optional second slice.
+pub fn paint_ring_gauge(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    pct1: f32,
+    col1: ui.Color,
+    track: ui.Color,
+    stroke_w: f32,
+) {
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let min_d = if w < h { w } else { h }
+    let r = min_d * 0.5 - stroke_w * 0.7 - 1.0
+    let start = -PI_F32 * 0.5
+    let bg_st = ui.canvas.StrokeStyle { width: stroke_w, ink: track }
+    c.ring(ui.canvas.Pt.new(cx, cy), r, 0.0, TAU_F32, 1.0, bg_st)
+    let p = clamp_f32(pct1 / 100.0, 0.0, 1.0)
+    if p > 0.005 {
+        let fg_st = ui.canvas.StrokeStyle { width: stroke_w, ink: col1 }
+        c.ring(ui.canvas.Pt.new(cx, cy), r, start, start + p * TAU_F32, 1.0, fg_st)
+    }
+}
+
+/// Semicircle tachometer gauge for GPU / Fan RPM / Thermal.
+pub fn paint_tachometer(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    pct: f32,
+    col: ui.Color,
+    track: ui.Color,
+) {
+    let cx = w * 0.5
+    let cy = h * 0.78
+    let r = (if w * 0.44 < h * 0.64 { w * 0.44 } else { h * 0.64 }) - 2.0
+    let bg_st = ui.canvas.StrokeStyle { width: 6.0, ink: track }
+    c.arc(ui.canvas.Pt.new(cx, cy), r, PI_F32, TAU_F32, bg_st)
+    let p = clamp_f32(pct / 100.0, 0.0, 1.0)
+    if p > 0.005 {
+        let fg_st = ui.canvas.StrokeStyle { width: 6.0, ink: col }
+        c.arc(ui.canvas.Pt.new(cx, cy), r, PI_F32, PI_F32 + p * PI_F32, fg_st)
+    }
+}
+
+/// Horizontal progress/usage bar via Blood rects inside a container.
+pub fn draw_bar(mut v: ui.View<Msg>, key: str, pct: f32, h: f32, color: ui.Color, track: ui.Color) {
+    let p = clamp_f32(pct / 100.0, 0.0, 1.0)
+    let bg_st = v.style(ui.Style { bg: .Some(track), radius: h * 0.5, clip_children: true })
+    v.row(key, ui.Box { h: .Fixed(h), style: bg_st }) { mut v =>
+        if p > 0.005 {
+            let fill_st = v.style(ui.Style { bg: .Some(color), radius: h * 0.5 })
+            let pct_w = p * 260.0
+            let _ = pct_w
+            v.rect("${key}_f", ui.Box { w: .Fill, h: .Fixed(h), style: fill_st })
+        }
+    }
+}
+
+/// Draws a crisp proportional fill bar using canvas (exact % width at any container width!).
+pub fn draw_pct_bar(mut v: ui.View<Msg>, key: str, w: f32, h: f32, pct: f32, color: ui.Color, track: ui.Color) {
+    let p = clamp_f32(pct / 100.0, 0.0, 1.0)
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        let mid_y = h * 0.5
+        let bg_st = ui.canvas.StrokeStyle { width: h, ink: track }
+        c.line(ui.canvas.Pt.new(h * 0.5, mid_y), ui.canvas.Pt.new(w - h * 0.5, mid_y), bg_st)
+        if p > 0.01 {
+            let usable = w - h
+            let x1 = h * 0.5 + usable * p
+            let fg_st = ui.canvas.StrokeStyle { width: h, ink: color }
+            c.line(ui.canvas.Pt.new(h * 0.5, mid_y), ui.canvas.Pt.new(x1, mid_y), fg_st)
+        }
+    }
+}
+
+/// Multi-segment memory breakdown bar (App / Wired / Compressed / Cached).
+pub fn draw_memory_bar(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    total: u64,
+    app_b: u64,
+    wired_b: u64,
+    comp_b: u64,
+    cached_b: u64,
+    p: Palette,
+) {
+    let t = if total == 0u64 { 1.0 } else { total.to_f32() }
+    let w_app = clamp_f32(app_b.to_f32() / t, 0.0, 1.0) * w
+    let w_wire = clamp_f32(wired_b.to_f32() / t, 0.0, 1.0) * w
+    let w_comp = clamp_f32(comp_b.to_f32() / t, 0.0, 1.0) * w
+    let w_cache = clamp_f32(cached_b.to_f32() / t, 0.0, 1.0) * w
+
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        // Track
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w, 0.0), ui.canvas.Pt.new(w, h), p.track, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w, h), ui.canvas.Pt.new(0.0, h), p.track, 0u32)
+
+        let x: f32 = 0.0
+        if w_app > 0.5 {
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + w_app, 0.0), ui.canvas.Pt.new(x + w_app, h), p.blue, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + w_app, h), ui.canvas.Pt.new(x, h), p.blue, 0u32)
+            x += w_app
+        }
+        if w_wire > 0.5 {
+            let x2 = if x + w_wire > w { w } else { x + w_wire }
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.amber, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.amber, 0u32)
+            x = x2
+        }
+        if w_comp > 0.5 {
+            let x2 = if x + w_comp > w { w } else { x + w_comp }
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.purple, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.purple, 0u32)
+            x = x2
+        }
+        if w_cache > 0.5 {
+            let x2 = if x + w_cache > w { w } else { x + w_cache }
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.green, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.green, 0u32)
+        }
+    }
+}
+
+/// Per-core CPU vertical bar histogram distinguishing P-cores and E-cores.
+pub fn draw_core_bars(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    core_pct: Vec<f32>,
+    core_kind: Vec<u8>,
+    p: Palette,
+) {
+    let n = core_pct.len()
+    if n == 0u64 { return }
+    let shown = if n > 24u64 { 24u64 } else { n }
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        let gap: f32 = 2.0
+        let total_gap = gap * (shown - 1u64).to_f32()
+        let bw = (w - total_gap) / shown.to_f32()
+        for i in 0..shown {
+            let x = i.to_f32() * (bw + gap)
+            // Track
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + bw, 0.0), ui.canvas.Pt.new(x + bw, h), p.track, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + bw, h), ui.canvas.Pt.new(x, h), p.track, 0u32)
+            // Active fill
+            let pct = clamp_f32(core_pct[i] / 100.0, 0.02, 1.0)
+            let fh = h * pct
+            let y0 = h - fh
+            let col = if i < core_kind.len() && core_kind[i] == 1u8 { p.blue } else { p.pink }
+            c.tri_solid(ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + bw, y0), ui.canvas.Pt.new(x + bw, h), col, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + bw, h), ui.canvas.Pt.new(x, h), col, 0u32)
+        }
+    }
+}

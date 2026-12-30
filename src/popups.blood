@@ -1,0 +1,700 @@
+/// Interactive dropdown popups matching exelban/stats for all 10 modules + Combined overview.
+namespace stats
+
+priv fn kv_row(mut v: ui.View<Msg>, key: str, label: str, val: str, p: Palette) {
+    let l_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let v_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    v.row(key, ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
+        v.text("${key}_l", label, l_st)
+        v.space()
+        v.text("${key}_v", val, v_st)
+    }
+}
+
+priv fn kv_row_colored(mut v: ui.View<Msg>, key: str, label: str, val: str, col: ui.Color, p: Palette) {
+    let l_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let v_st = v.style(ui.Style { color: .Some(col), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 3.5 })
+    v.row(key, ui.Box { h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+        v.rect("${key}_d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+        v.text("${key}_l", label, l_st)
+        v.space()
+        v.text("${key}_v", val, v_st)
+    }
+}
+
+priv fn stat_card(mut v: ui.View<Msg>, key: str, p: Palette, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 12.0
+        corners: .Squircle
+        pad: ui.Insets.all(10.0)
+        clip_children: true
+    })
+    v.col(key, ui.Box { gap: 6.0, style: st }) { mut v =>
+        body(mut v)
+    }
+}
+
+priv fn section_label(mut v: ui.View<Msg>, key: str, title: str, p: Palette) {
+    let st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
+    v.text(key, title, st)
+}
+
+priv fn mini_icon_btn(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface_alt)
+        hover_bg: .Some(p.track)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 6.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        color: .Some(p.muted)
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, msg)
+}
+
+priv fn popup_header(mut v: ui.View<Msg>, title: str, subtitle: str, mod_id: u32, s: AppState, p: Palette) {
+    let dot_st = v.style(ui.Style { bg: .Some(module_color(mod_id, p)), radius: 4.5 })
+    let t_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+    let s_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.5, ui.FACE_REGULAR) })
+    v.row("hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        if s.cfg.combined_mode && mod_id != MOD_COMBINED {
+            mini_icon_btn(mut v, "hdr_back", "‹", .SelectPopupModule(MOD_COMBINED), p)
+        }
+        v.rect("hdr_dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot_st })
+        v.col("hdr_titles", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
+            v.text("hdr_t", title, t_st)
+            if subtitle.len() > 0u64 {
+                v.text("hdr_s", truncate_label(subtitle, 30u64), s_st)
+            }
+        }
+        v.space()
+        mini_icon_btn(mut v, "hdr_pause", if s.cfg.paused { "▶" } else { "❚❚" }, .TogglePause, p)
+        let settings_tab = if mod_id == MOD_COMBINED { TAB_GENERAL } else { mod_id }
+        mini_icon_btn(mut v, "hdr_gear", "⚙", .OpenSettings(settings_tab), p)
+        mini_icon_btn(mut v, "hdr_close", "✕", .ClosePopup, p)
+    }
+}
+
+priv fn popup_header_for(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let id = s.popup_module
+    if id == MOD_CPU {
+        let sub = if s.tel.cpu.brand.len() > 0u64 { s.tel.cpu.brand } else { "${s.tel.cpu.core_count} cores" }
+        popup_header(mut v, "CPU", sub, MOD_CPU, s, p)
+    } else if id == MOD_GPU {
+        let sub = if s.tel.gpu.name.len() > 0u64 { s.tel.gpu.name } else { "Graphics" }
+        popup_header(mut v, "GPU", sub, MOD_GPU, s, p)
+    } else if id == MOD_RAM {
+        let sub = "${fmt_bytes(s.tel.ram.used_bytes, true)} of ${fmt_bytes(s.tel.ram.total_bytes, true)}"
+        popup_header(mut v, "Memory", sub, MOD_RAM, s, p)
+    } else if id == MOD_DISK {
+        popup_header(mut v, "Disk", "Storage & Throughput", MOD_DISK, s, p)
+    } else if id == MOD_NETWORK {
+        let sub = if s.tel.net.active_iface.len() > 0u64 {
+            if s.tel.net.wifi_connected { "${s.tel.net.active_iface} · ${s.tel.net.wifi_ssid}" } else { s.tel.net.active_iface }
+        } else { "Disconnected" }
+        popup_header(mut v, "Network", sub, MOD_NETWORK, s, p)
+    } else if id == MOD_BATTERY {
+        popup_header(mut v, "Battery", s.tel.bat.state_text, MOD_BATTERY, s, p)
+    } else if id == MOD_SENSORS {
+        let tstate = thermal_state_label(s.tel.thermal_state)
+        popup_header(mut v, "Sensors", "Thermal: ${tstate}", MOD_SENSORS, s, p)
+    } else if id == MOD_FANS {
+        let sub = if s.tel.fans.len() == 0u64 { "Passive cooling" } else { "${s.tel.fans.len()} fan(s)" }
+        popup_header(mut v, "Fans", sub, MOD_FANS, s, p)
+    } else if id == MOD_BLUETOOTH {
+        let conn: u64 = 0u64
+        for d in s.tel.bt { if d.connected { conn += 1u64 } }
+        popup_header(mut v, "Bluetooth", "${conn} connected", MOD_BLUETOOTH, s, p)
+    } else if id == MOD_CLOCK {
+        popup_header(mut v, "Clock", s.tel.local_clock.tz_abbr, MOD_CLOCK, s, p)
+    } else {
+        popup_header(mut v, "BloodStats", "${s.tel.host_name} · ${s.tel.os_version}", MOD_COMBINED, s, p)
+    }
+}
+
+priv fn proc_table(mut v: ui.View<Msg>, key: str, title: str, procs: Vec<ProcItem>, limit: u32, is_cpu: bool, base_1024: bool, p: Palette) {
+    let lim = if procs.len() < limit.to_u64() { procs.len() } else { limit.to_u64() }
+    if lim == 0u64 { return }
+    stat_card(mut v, key, p) { mut v =>
+        v.row("${key}_h", ui.Box { align: .Center }) { mut v =>
+            section_label(mut v, "${key}_t", title, p)
+            v.space()
+            mini_icon_btn(mut v, "${key}_am", "Activity Monitor", .OpenActivityMonitor, p)
+        }
+        let n_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        let pid_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO) })
+        let v_st = v.style(ui.Style { color: .Some(if is_cpu { p.blue } else { p.green }), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
+        for i in 0..lim {
+            let pr = procs[i]
+            let val_s = if is_cpu { "${fmt_fixed(pr.cpu_pct, 1u32)}%" } else { fmt_bytes_short(pr.mem_bytes, base_1024) }
+            v.row_ix(i, ui.Box { h: .Fixed(19.0), align: .Center, gap: 6.0 }) { mut v =>
+                v.text("${key}_n_${i}", truncate_label(pr.name, 22u64), n_st)
+                v.space()
+                v.text("${key}_p_${i}", "${pr.pid}", pid_st)
+                v.text("${key}_v_${i}", val_s, v_st)
+            }
+        }
+    }
+}
+
+priv fn draw_cpu_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "cpu_hero", p) { mut v =>
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+        let lbl_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.5, ui.FACE_REGULAR) })
+        v.row("cpu_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.canvas_static("cpu_ring", ui.Size { w: 54.0, h: 54.0 }) { mut c =>
+                paint_ring_gauge(mut c, 54.0, 54.0, s.tel.cpu.total_pct.to_f32(), p.blue, p.track, 6.0)
+            }
+            v.col("cpu_num", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
+                v.text("cpu_pct", fmt_pct(s.tel.cpu.total_pct), big_st)
+                v.text("cpu_cores", "${s.tel.cpu.core_count} logical · ${s.tel.cpu.physical_cores} physical", lbl_st)
+            }
+            v.space()
+            v.col("cpu_bd", ui.Box { gap: 2.0, w: .Fixed(98.0) }) { mut v =>
+                kv_row_colored(mut v, "cu", "User", fmt_pct(s.tel.cpu.user_pct), p.blue, p)
+                kv_row_colored(mut v, "cs", "System", fmt_pct(s.tel.cpu.sys_pct), p.red, p)
+                kv_row_colored(mut v, "ci", "Idle", fmt_pct(s.tel.cpu.idle_pct), p.faint, p)
+            }
+        }
+        v.canvas_static("cpu_hist", ui.Size { w: 288.0, h: 68.0 }) { mut c =>
+            paint_area_chart(mut c, 288.0, 68.0, s.tel.cpu.hist_total, 100.0, p.blue, p.grid)
+        }
+    }
+
+    if s.tel.cpu.core_pct.len() > 0u64 {
+        let show_pe = if s.cfg.modules.len() > 0u64 { s.cfg.modules[0u64].show_pe_cores } else { true }
+        if show_pe {
+            stat_card(mut v, "cpu_cores_card", p) { mut v =>
+                v.row("cc_hdr", ui.Box { align: .Center }) { mut v =>
+                    section_label(mut v, "cc_t", "CORE UTILIZATION", p)
+                    v.space()
+                    let legend = if s.tel.cpu.e_cores > 0u64 {
+                        "${s.tel.cpu.e_cores}E + ${s.tel.cpu.p_cores}P"
+                    } else {
+                        "${s.tel.cpu.core_count} cores"
+                    }
+                    let ls = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO) })
+                    v.text("cc_leg", legend, ls)
+                }
+                draw_core_bars(mut v, "core_bars", 288.0, 42.0, s.tel.cpu.core_pct, s.tel.cpu.core_kind, p)
+            }
+        }
+    }
+
+    stat_card(mut v, "cpu_details", p) { mut v =>
+        kv_row(mut v, "load", "Load average", "${fmt_fixed(s.tel.cpu.load1, 2u32)} · ${fmt_fixed(s.tel.cpu.load5, 2u32)} · ${fmt_fixed(s.tel.cpu.load15, 2u32)}", p)
+        kv_row(mut v, "uptime", "Uptime", fmt_uptime(s.tel.cpu.uptime_sec), p)
+        if s.tel.cpu.freq_mhz > 0u64 {
+            kv_row(mut v, "freq", "Frequency", fmt_freq_mhz(s.tel.cpu.freq_mhz), p)
+        }
+    }
+
+    let proc_lim = if s.cfg.modules.len() > 0u64 { s.cfg.modules[0u64].show_processes } else { 5u32 }
+    if proc_lim > 0u32 {
+        proc_table(mut v, "cpu_procs", "TOP CPU PROCESSES", s.tel.top_cpu, proc_lim, true, s.cfg.base_1024, p)
+    }
+}
+
+priv fn draw_gpu_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "gpu_hero", p) { mut v =>
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+        let lbl_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.5, ui.FACE_REGULAR) })
+        v.row("gpu_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.canvas_static("gpu_tacho", ui.Size { w: 80.0, h: 52.0 }) { mut c =>
+                paint_tachometer(mut c, 80.0, 52.0, s.tel.gpu.util_pct.to_f32(), p.purple, p.track)
+            }
+            v.col("gpu_num", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
+                v.text("gpu_pct", if s.tel.gpu.valid { fmt_pct(s.tel.gpu.util_pct) } else { "N/A" }, big_st)
+                let cinfo = if s.tel.gpu.core_count > 0u64 { "${s.tel.gpu.core_count} GPU cores" } else { "Integrated / Unified" }
+                v.text("gpu_sub", cinfo, lbl_st)
+            }
+        }
+        v.canvas_static("gpu_hist", ui.Size { w: 288.0, h: 74.0 }) { mut c =>
+            paint_area_chart(mut c, 288.0, 74.0, s.tel.gpu.hist_util, 100.0, p.purple, p.grid)
+        }
+    }
+
+    stat_card(mut v, "gpu_pipe", p) { mut v =>
+        section_label(mut v, "gp_t", "PIPELINE & MEMORY", p)
+        kv_row_colored(mut v, "gr", "Renderer", fmt_pct(s.tel.gpu.renderer_pct), p.purple, p)
+        draw_pct_bar(mut v, "gr_bar", 288.0, 5.0, s.tel.gpu.renderer_pct.to_f32(), p.purple, p.track)
+        kv_row_colored(mut v, "gt", "Tiler", fmt_pct(s.tel.gpu.tiler_pct), p.cyan, p)
+        draw_pct_bar(mut v, "gt_bar", 288.0, 5.0, s.tel.gpu.tiler_pct.to_f32(), p.cyan, p.track)
+        if s.tel.gpu.mem_used_bytes > 0u64 {
+            kv_row(mut v, "gmu", "In use memory", fmt_bytes(s.tel.gpu.mem_used_bytes, true), p)
+        }
+        if s.tel.gpu.mem_alloc_bytes > 0u64 {
+            kv_row(mut v, "gma", "Allocated memory", fmt_bytes(s.tel.gpu.mem_alloc_bytes, true), p)
+        }
+        if s.tel.gpu.freq_mhz > 0u64 {
+            kv_row(mut v, "gclk", "Core clock", fmt_freq_mhz(s.tel.gpu.freq_mhz), p)
+        }
+        if s.tel.gpu.temp_c > 0.0 {
+            kv_row(mut v, "gtmp", "Temperature", fmt_temp(s.tel.gpu.temp_c, s.cfg.temp_unit), p)
+        }
+    }
+}
+
+priv fn draw_ram_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "ram_hero", p) { mut v =>
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) })
+        let tone = match s.tel.ram.pressure_level {
+            1u32 => ui.kit.BadgeTone.Warn
+            2u32 => ui.kit.BadgeTone.Danger
+            _ => ui.kit.BadgeTone.Ok
+        }
+        v.row("ram_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("ram_pct", fmt_pct(s.tel.ram.used_pct), big_st)
+            v.space()
+            ui.kit.badge(mut v, "ram_pres", "Pressure: ${pressure_level_label(s.tel.ram.pressure_level)}", tone, effective_theme(s))
+        }
+        draw_memory_bar(
+            mut v, "ram_seg", 288.0, 12.0,
+            s.tel.ram.total_bytes, s.tel.ram.app_bytes, s.tel.ram.wired_bytes,
+            s.tel.ram.compressed_bytes, s.tel.ram.cached_bytes, p,
+        )
+        v.canvas_static("ram_hist", ui.Size { w: 288.0, h: 60.0 }) { mut c =>
+            let col = match s.tel.ram.pressure_level { 1u32 => p.amber, 2u32 => p.red, _ => p.green }
+            paint_area_chart(mut c, 288.0, 60.0, s.tel.ram.hist_used, 100.0, col, p.grid)
+        }
+    }
+
+    stat_card(mut v, "ram_bd", p) { mut v =>
+        section_label(mut v, "rb_t", "BREAKDOWN", p)
+        kv_row_colored(mut v, "rapp", "App memory", fmt_bytes(s.tel.ram.app_bytes, true), p.blue, p)
+        kv_row_colored(mut v, "rwir", "Wired memory", fmt_bytes(s.tel.ram.wired_bytes, true), p.amber, p)
+        kv_row_colored(mut v, "rcmp", "Compressed", fmt_bytes(s.tel.ram.compressed_bytes, true), p.purple, p)
+        kv_row_colored(mut v, "rcch", "Cached files", fmt_bytes(s.tel.ram.cached_bytes, true), p.green, p)
+        kv_row(mut v, "rfree", "Free", fmt_bytes(s.tel.ram.free_bytes, true), p)
+        kv_row(mut v, "rswap", "Swap used", "${fmt_bytes(s.tel.ram.swap_used_bytes, true)} / ${fmt_bytes(s.tel.ram.swap_total_bytes, true)}", p)
+    }
+
+    let proc_lim = if s.cfg.modules.len() > 2u64 { s.cfg.modules[2u64].show_processes } else { 5u32 }
+    if proc_lim > 0u32 {
+        proc_table(mut v, "ram_procs", "TOP MEMORY PROCESSES", s.tel.top_ram, proc_lim, false, true, p)
+    }
+}
+
+priv fn draw_disk_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "dsk_io", p) { mut v =>
+        v.row("dio_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            let r_st = v.style(ui.Style { color: .Some(p.amber), font: ui.Font.sized(15.0, ui.FACE_TABULAR_MONO) })
+            let w_st = v.style(ui.Style { color: .Some(p.blue), font: ui.Font.sized(15.0, ui.FACE_TABULAR_MONO) })
+            let lbl = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
+            v.col("dio_r", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("dio_rl", "READ", lbl)
+                v.text("dio_rv", fmt_speed(s.tel.disk.read_bps, false, s.cfg.base_1024), r_st)
+            }
+            v.col("dio_w", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("dio_wl", "WRITE", lbl)
+                v.text("dio_wv", fmt_speed(s.tel.disk.write_bps, false, s.cfg.base_1024), w_st)
+            }
+        }
+        let mx1 = s.tel.disk.hist_read.max_val()
+        let mx2 = s.tel.disk.hist_write.max_val()
+        let mx = if mx1 > mx2 { mx1 } else { mx2 }
+        let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+        v.canvas_static("dsk_hist", ui.Size { w: 288.0, h: 64.0 }) { mut c =>
+            paint_dual_chart(mut c, 288.0, 64.0, s.tel.disk.hist_read, s.tel.disk.hist_write, scale, p.amber, p.blue, p.grid)
+        }
+        kv_row(mut v, "diops", "IOPS (R / W)", "${fmt_fixed(s.tel.disk.read_iops, 0u32)} / ${fmt_fixed(s.tel.disk.write_iops, 0u32)}", p)
+        kv_row(mut v, "dtot", "Total (R / W)", "${fmt_bytes_short(s.tel.disk.total_read_bytes, s.cfg.base_1024)} / ${fmt_bytes_short(s.tel.disk.total_write_bytes, s.cfg.base_1024)}", p)
+    }
+
+    let n = if s.tel.disk.volumes.len() > 4u64 { 4u64 } else { s.tel.disk.volumes.len() }
+    for i in 0..n {
+        let vol = s.tel.disk.volumes[i]
+        let pct = if vol.total_bytes > 0u64 { vol.used_bytes.to_f32() * 100.0 / vol.total_bytes.to_f32() } else { 0.0 }
+        let col = if pct >= 90.0 { p.red } else { if pct >= 75.0 { p.amber } else { p.green } }
+        stat_card(mut v, "vol_${i}", p) { mut v =>
+            let nm_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+            let sm_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_REGULAR) })
+            v.row("vol_h_${i}", ui.Box { align: .Center }) { mut v =>
+                v.text("vol_n_${i}", truncate_label(vol.name, 22u64), nm_st)
+                v.space()
+                v.text("vol_fs_${i}", "${vol.fs_type} · ${vol.smart}", sm_st)
+            }
+            draw_pct_bar(mut v, "vol_b_${i}", 288.0, 6.0, pct, col, p.track)
+            v.row("vol_m_${i}", ui.Box { align: .Center }) { mut v =>
+                v.text("vol_u_${i}", "${fmt_bytes(vol.used_bytes, s.cfg.base_1024)} used", sm_st)
+                v.space()
+                v.text("vol_f_${i}", "${fmt_bytes(vol.free_bytes, s.cfg.base_1024)} free", sm_st)
+            }
+        }
+    }
+}
+
+priv fn draw_net_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "net_hero", p) { mut v =>
+        v.row("net_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            let dn_st = v.style(ui.Style { color: .Some(p.cyan), font: ui.Font.sized(15.0, ui.FACE_TABULAR_MONO) })
+            let up_st = v.style(ui.Style { color: .Some(p.pink), font: ui.Font.sized(15.0, ui.FACE_TABULAR_MONO) })
+            let lbl = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
+            v.col("net_dn", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("net_dnl", "▼ DOWNLOAD", lbl)
+                v.text("net_dnv", fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024), dn_st)
+            }
+            v.col("net_up", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("net_upl", "▲ UPLOAD", lbl)
+                v.text("net_upv", fmt_speed(s.tel.net.tx_bps, s.cfg.net_bits, s.cfg.base_1024), up_st)
+            }
+        }
+        let mx1 = s.tel.net.hist_rx.max_val()
+        let mx2 = s.tel.net.hist_tx.max_val()
+        let mx = if mx1 > mx2 { mx1 } else { mx2 }
+        let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+        v.canvas_static("net_hist", ui.Size { w: 288.0, h: 68.0 }) { mut c =>
+            paint_dual_chart(mut c, 288.0, 68.0, s.tel.net.hist_rx, s.tel.net.hist_tx, scale, p.cyan, p.pink, p.grid)
+        }
+        kv_row(mut v, "ntot", "Total (↓ / ↑)", "${fmt_bytes_short(s.tel.net.total_rx_bytes, s.cfg.base_1024)} / ${fmt_bytes_short(s.tel.net.total_tx_bytes, s.cfg.base_1024)}", p)
+    }
+
+    stat_card(mut v, "net_addr", p) { mut v =>
+        v.row("na_hdr", ui.Box { align: .Center }) { mut v =>
+            section_label(mut v, "na_t", "CONNECTION", p)
+            v.space()
+            mini_icon_btn(mut v, "na_sys", "System Settings", .OpenNetworkSettings, p)
+        }
+        kv_row(mut v, "nlip", "Local IPv4", if s.tel.net.local_ipv4.len() > 0u64 { s.tel.net.local_ipv4 } else { "—" }, p)
+        if s.cfg.public_ip_enabled {
+            let pip = if s.tel.net.public_ipv4.len() > 0u64 { s.tel.net.public_ipv4 } else { "Fetching…" }
+            kv_row(mut v, "npip", "Public IP", pip, p)
+        } else {
+            v.row("npip_off", ui.Box { h: .Fixed(22.0), align: .Center }) { mut v =>
+                let ls = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+                v.text("npip_ol", "Public IP", ls)
+                v.space()
+                mini_icon_btn(mut v, "npip_btn", "Fetch", .RefreshPublicIp, p)
+            }
+        }
+        if s.tel.net.wifi_connected {
+            kv_row(mut v, "nwch", "Wi-Fi", "${s.tel.net.wifi_band} · Ch ${s.tel.net.wifi_channel}", p)
+            kv_row(mut v, "nwrssi", "Signal / Noise", "${s.tel.net.wifi_rssi} dBm / ${s.tel.net.wifi_noise} dBm", p)
+            kv_row(mut v, "nwrate", "Link rate", "${fmt_fixed(s.tel.net.wifi_tx_rate_mbps, 0u32)} Mbps", p)
+        }
+    }
+
+    let n = if s.tel.net.ifaces.len() > 3u64 { 3u64 } else { s.tel.net.ifaces.len() }
+    if n > 0u64 {
+        stat_card(mut v, "net_ifs", p) { mut v =>
+            section_label(mut v, "ni_t", "INTERFACES", p)
+            for i in 0..n {
+                let it = s.tel.net.ifaces[i]
+                let ip_s = if it.ipv4.len() > 0u64 { it.ipv4 } else { "link" }
+                kv_row_colored(mut v, "nif_${i}", "${it.name} (${it.kind})", ip_s, if it.is_up { p.green } else { p.faint }, p)
+            }
+        }
+    }
+}
+
+priv fn draw_battery_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if !s.tel.bat.present {
+        stat_card(mut v, "bat_none", p) { mut v =>
+            let t_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+            let m_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            v.text("bn_t", "Running on AC power", t_st)
+            v.text("bn_m", "No internal battery was detected on this Mac.", m_st)
+        }
+        return
+    }
+
+    let col = if s.tel.bat.is_charging { p.green } else { if s.tel.bat.pct <= 15.0 { p.red } else { if s.tel.bat.pct <= 30.0 { p.amber } else { p.green } } }
+    stat_card(mut v, "bat_hero", p) { mut v =>
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+        let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        v.row("bat_top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.canvas_static("bat_ring", ui.Size { w: 58.0, h: 58.0 }) { mut c =>
+                paint_ring_gauge(mut c, 58.0, 58.0, s.tel.bat.pct.to_f32(), col, p.track, 6.5)
+            }
+            v.col("bat_info", ui.Box { gap: 2.0, w: .Hug }) { mut v =>
+                v.text("bat_pct", fmt_pct(s.tel.bat.pct), big_st)
+                let rem_lbl = if s.tel.bat.fully_charged {
+                    "Fully charged"
+                } else if s.tel.bat.is_charging {
+                    "To full: ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                } else if s.tel.bat.external_connected {
+                    "Connected to AC"
+                } else {
+                    "Remaining: ${fmt_minutes(s.tel.bat.time_remaining_min)}"
+                }
+                v.text("bat_rem", rem_lbl, sub_st)
+            }
+        }
+        draw_pct_bar(mut v, "bat_bar", 288.0, 7.0, s.tel.bat.pct.to_f32(), col, p.track)
+    }
+
+    stat_card(mut v, "bat_health", p) { mut v =>
+        section_label(mut v, "bh_t", "HEALTH & CAPACITY", p)
+        kv_row(mut v, "bh_h", "Health", fmt_pct_1(s.tel.bat.health_pct), p)
+        kv_row(mut v, "bh_c", "Cycle count", "${s.tel.bat.cycle_count}", p)
+        kv_row(mut v, "bh_cap", "Capacity", "${s.tel.bat.current_capacity_mah} / ${s.tel.bat.max_capacity_mah} mAh", p)
+        kv_row(mut v, "bh_des", "Design capacity", "${s.tel.bat.design_capacity_mah} mAh", p)
+    }
+
+    stat_card(mut v, "bat_elec", p) { mut v =>
+        section_label(mut v, "be_t", "ELECTRICAL", p)
+        kv_row(mut v, "be_w", "Power draw", "${fmt_fixed(s.tel.bat.power_w, 2u32)} W", p)
+        kv_row(mut v, "be_v", "Voltage", "${fmt_fixed(s.tel.bat.voltage_v, 2u32)} V", p)
+        kv_row(mut v, "be_a", "Current", "${fmt_fixed(s.tel.bat.amperage_a, 2u32)} A", p)
+        if s.tel.bat.temp_c > 0.0 {
+            kv_row(mut v, "be_t", "Temperature", fmt_temp(s.tel.bat.temp_c, s.cfg.temp_unit), p)
+        }
+        if s.tel.bat.adapter_watts > 0u64 {
+            kv_row(mut v, "be_ad", "Power adapter", "${s.tel.bat.adapter_watts} W", p)
+        }
+    }
+}
+
+priv fn draw_sensors_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let tstate = thermal_state_label(s.tel.thermal_state)
+    stat_card(mut v, "sen_hero", p) { mut v =>
+        let tone = match s.tel.thermal_state {
+            0u32 => ui.kit.BadgeTone.Ok
+            1u32 => ui.kit.BadgeTone.Warn
+            _ => ui.kit.BadgeTone.Danger
+        }
+        let hottest: f64 = 0.0
+        for e in s.tel.sensors { if e.kind == 0u32 && e.value > hottest { hottest = e.value } }
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) })
+        v.row("sen_top", ui.Box { align: .Center }) { mut v =>
+            v.text("sen_max", if hottest > 0.0 { fmt_temp(hottest, s.cfg.temp_unit) } else { "—" }, big_st)
+            v.space()
+            ui.kit.badge(mut v, "sen_badge", tstate, tone, effective_theme(s))
+        }
+        v.canvas_static("sen_hist", ui.Size { w: 288.0, h: 48.0 }) { mut c =>
+            paint_area_chart(mut c, 288.0, 48.0, s.tel.sensor_hist, 100.0, p.red, p.grid)
+        }
+    }
+
+    stat_card(mut v, "sen_list", p) { mut v =>
+        section_label(mut v, "sl_t", "LIVE SENSORS (${s.tel.sensors.len()})", p)
+        let n = if s.tel.sensors.len() > 10u64 { 10u64 } else { s.tel.sensors.len() }
+        if n == 0u64 {
+            let ms = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            v.text("sl_empty", "No direct hardware thermal sensors exposed by this Mac.", ms)
+        } else {
+            for i in 0..n {
+                let se = s.tel.sensors[i]
+                let col = if se.kind == 0u32 {
+                    if se.value >= 85.0 { p.red } else { if se.value >= 70.0 { p.amber } else { p.green } }
+                } else {
+                    p.cyan
+                }
+                kv_row_colored(mut v, "se_${i}", truncate_label(se.name, 26u64), fmt_sensor(se.value, se.kind, s.cfg.temp_unit), col, p)
+            }
+        }
+    }
+}
+
+priv fn draw_fans_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.tel.fans.len() == 0u64 {
+        stat_card(mut v, "fan_none", p) { mut v =>
+            let t_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+            let m_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            v.text("fn_t", "No fans detected", t_st)
+            v.text("fn_m", "This Mac uses passive cooling or does not expose SMC fan registers.", m_st)
+        }
+        return
+    }
+
+    for i in 0..s.tel.fans.len() {
+        let f = s.tel.fans[i]
+        let mx = if f.max_rpm > 0.0 { f.max_rpm } else { 6000.0 }
+        let pct = clamp_f32((f.actual_rpm * 100.0 / mx).to_f32(), 0.0, 100.0)
+        stat_card(mut v, "fan_${i}", p) { mut v =>
+            v.row("fh_${i}", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.canvas_static("ft_${i}", ui.Size { w: 68.0, h: 44.0 }) { mut c =>
+                    paint_tachometer(mut c, 68.0, 44.0, pct, p.cyan, p.track)
+                }
+                v.col("fi_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                    let nm = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+                    let rpm = v.style(ui.Style { color: .Some(p.cyan), font: ui.Font.sized(18.0, ui.FACE_TABULAR_MONO) })
+                    v.text("fn_${i}", f.name, nm)
+                    v.text("fr_${i}", "${fmt_fixed(f.actual_rpm, 0u32)} RPM", rpm)
+                }
+                v.space()
+                ui.kit.badge(mut v, "fm_${i}", if f.mode == 0u32 { "Auto" } else { "Manual" }, .Neutral, effective_theme(s))
+            }
+            kv_row(mut v, "fmm_${i}", "Range", "${fmt_fixed(f.min_rpm, 0u32)} – ${fmt_fixed(f.max_rpm, 0u32)} RPM", p)
+        }
+    }
+}
+
+priv fn draw_bluetooth_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.row("bt_bar", ui.Box { align: .Center }) { mut v =>
+        section_label(mut v, "bt_lbl", "PAIRED DEVICES (${s.tel.bt.len()})", p)
+        v.space()
+        mini_icon_btn(mut v, "bt_ref", "Refresh", .RefreshBluetooth, p)
+    }
+
+    if s.tel.bt.len() == 0u64 {
+        stat_card(mut v, "bt_empty", p) { mut v =>
+            let m_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            v.text("be_txt", "Scanning Bluetooth devices… Click Refresh to update.", m_st)
+        }
+        return
+    }
+
+    let n = if s.tel.bt.len() > 6u64 { 6u64 } else { s.tel.bt.len() }
+    for i in 0..n {
+        let d = s.tel.bt[i]
+        stat_card(mut v, "bt_${i}", p) { mut v =>
+            let nm_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+            let sub_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_REGULAR) })
+            let pct_st = v.style(ui.Style { color: .Some(if d.battery_pct >= 0i32 && d.battery_pct <= 20i32 { p.red } else { p.green }), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+            v.row("bt_h_${i}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let dot_st = v.style(ui.Style { bg: .Some(if d.connected { p.blue } else { p.faint }), radius: 3.5 })
+                v.rect("bt_d_${i}", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+                v.text("bt_n_${i}", truncate_label(d.name, 22u64), nm_st)
+                v.space()
+                if d.battery_pct >= 0i32 {
+                    v.text("bt_p_${i}", "${d.battery_pct}%", pct_st)
+                } else {
+                    v.text("bt_s_${i}", if d.connected { "On" } else { "Off" }, sub_st)
+                }
+            }
+            if d.left_pct >= 0i32 || d.right_pct >= 0i32 || d.case_pct >= 0i32 {
+                let parts = "L ${if d.left_pct >= 0i32 { "${d.left_pct}%" } else { "—" }} · R ${if d.right_pct >= 0i32 { "${d.right_pct}%" } else { "—" }} · Case ${if d.case_pct >= 0i32 { "${d.case_pct}%" } else { "—" }}"
+                v.text("bt_lr_${i}", parts, sub_st)
+            } else if d.battery_pct >= 0i32 {
+                draw_pct_bar(mut v, "bt_b_${i}", 288.0, 4.0, d.battery_pct.to_f32(), if d.battery_pct <= 20i32 { p.red } else { p.green }, p.track)
+            }
+        }
+    }
+}
+
+priv fn draw_clock_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    stat_card(mut v, "clk_hero", p) { mut v =>
+        let big_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(32.0, ui.FACE_TABULAR_MONO) })
+        let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        v.text("clk_time", s.tel.local_clock.time_str, big_st)
+        v.text("clk_date", "${s.tel.local_clock.date_str} · ${fmt_utc_offset(s.tel.local_clock.utc_offset_min)}", sub_st)
+    }
+
+    stat_card(mut v, "clk_world", p) { mut v =>
+        section_label(mut v, "cw_t", "WORLD CLOCKS", p)
+        if s.tel.world_clocks.len() == 0u64 {
+            let ms = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            v.text("cw_empty", "Add time zones in Settings → Clock.", ms)
+        } else {
+            let n = if s.tel.world_clocks.len() > 6u64 { 6u64 } else { s.tel.world_clocks.len() }
+            for i in 0..n {
+                let wc = s.tel.world_clocks[i]
+                let city = zone_city(wc.zone)
+                let col = if wc.is_day { p.amber } else { p.blue }
+                kv_row_colored(mut v, "wc_${i}", "${city} (${fmt_utc_offset(wc.utc_offset_min)})", wc.time_str, col, p)
+            }
+        }
+    }
+}
+
+priv fn draw_combined_popup(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let tile_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.surface_alt)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.all(10.0)
+    })
+    let l_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD) })
+    let v_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(16.0, ui.FACE_TABULAR_MONO) })
+
+    v.row("ov_r1", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("ov_cpu", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            v.text("ov_cl", "CPU", l_st)
+            v.text("ov_cv", fmt_pct(s.tel.cpu.total_pct), v_st)
+            draw_pct_bar(mut v, "ov_cb", 122.0, 4.0, s.tel.cpu.total_pct.to_f32(), p.blue, p.track)
+        }
+        v.on_click(.SelectPopupModule(MOD_CPU))
+        v.col("ov_gpu", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            v.text("ov_gl", "GPU", l_st)
+            v.text("ov_gv", if s.tel.gpu.valid { fmt_pct(s.tel.gpu.util_pct) } else { "N/A" }, v_st)
+            draw_pct_bar(mut v, "ov_gb", 122.0, 4.0, s.tel.gpu.util_pct.to_f32(), p.purple, p.track)
+        }
+        v.on_click(.SelectPopupModule(MOD_GPU))
+    }
+
+    v.row("ov_r2", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("ov_ram", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            v.text("ov_rl", "MEMORY", l_st)
+            v.text("ov_rv", "${fmt_bytes_short(s.tel.ram.used_bytes, true)} (${fmt_pct(s.tel.ram.used_pct)})", v_st)
+            draw_pct_bar(mut v, "ov_rb", 122.0, 4.0, s.tel.ram.used_pct.to_f32(), p.green, p.track)
+        }
+        v.on_click(.SelectPopupModule(MOD_RAM))
+        v.col("ov_dsk", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            let dp = if s.tel.disk.volumes.len() > 0u64 && s.tel.disk.volumes[0u64].total_bytes > 0u64 {
+                s.tel.disk.volumes[0u64].used_bytes.to_f32() * 100.0 / s.tel.disk.volumes[0u64].total_bytes.to_f32()
+            } else { 0.0 }
+            v.text("ov_dl", "DISK", l_st)
+            v.text("ov_dv", fmt_pct(dp.to_f64()), v_st)
+            draw_pct_bar(mut v, "ov_db", 122.0, 4.0, dp, p.amber, p.track)
+        }
+        v.on_click(.SelectPopupModule(MOD_DISK))
+    }
+
+    v.row("ov_r3", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("ov_net", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            v.text("ov_nl", "NETWORK ↓", l_st)
+            v.text("ov_nv", fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024), v_st)
+            let ms = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO) })
+            v.text("ov_nu", "↑ ${fmt_speed(s.tel.net.tx_bps, s.cfg.net_bits, s.cfg.base_1024)}", ms)
+        }
+        v.on_click(.SelectPopupModule(MOD_NETWORK))
+        v.col("ov_bat", ui.Box { w: .Fill, gap: 2.0, style: tile_st }) { mut v =>
+            v.text("ov_bl", "BATTERY", l_st)
+            v.text("ov_bv", if s.tel.bat.present { fmt_pct(s.tel.bat.pct) } else { "AC" }, v_st)
+            draw_pct_bar(mut v, "ov_bb", 122.0, 4.0, if s.tel.bat.present { s.tel.bat.pct.to_f32() } else { 100.0 }, p.green, p.track)
+        }
+        v.on_click(.SelectPopupModule(MOD_BATTERY))
+    }
+
+    stat_card(mut v, "ov_more", p) { mut v =>
+        v.row("ov_btns", ui.Box { gap: 6.0 }) { mut v =>
+            mini_icon_btn(mut v, "ov_sen", "Sensors", .SelectPopupModule(MOD_SENSORS), p)
+            mini_icon_btn(mut v, "ov_fan", "Fans", .SelectPopupModule(MOD_FANS), p)
+            mini_icon_btn(mut v, "ov_bt", "Bluetooth", .SelectPopupModule(MOD_BLUETOOTH), p)
+            mini_icon_btn(mut v, "ov_clk", "Clock", .SelectPopupModule(MOD_CLOCK), p)
+        }
+    }
+}
+
+pub fn draw_popup(s: AppState, mut v: ui.View<Msg>) {
+    let p = palette(effective_dark(s))
+    let root = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 16.0
+        corners: .Squircle
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+    v.col("popup_root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        popup_header_for(s, p, mut v)
+        // Content scrolls when it is taller than the panel (small screens or long lists).
+        v.scroll("popup_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("popup_content", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                match s.popup_module {
+                    0u32 => draw_cpu_popup(s, p, mut v)
+                    1u32 => draw_gpu_popup(s, p, mut v)
+                    2u32 => draw_ram_popup(s, p, mut v)
+                    3u32 => draw_disk_popup(s, p, mut v)
+                    4u32 => draw_net_popup(s, p, mut v)
+                    5u32 => draw_battery_popup(s, p, mut v)
+                    6u32 => draw_sensors_popup(s, p, mut v)
+                    7u32 => draw_fans_popup(s, p, mut v)
+                    8u32 => draw_bluetooth_popup(s, p, mut v)
+                    9u32 => draw_clock_popup(s, p, mut v)
+                    _ => draw_combined_popup(s, p, mut v)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,625 @@
+/// Telemetry polling, widget render payload construction, and config JSON persistence.
+namespace stats
+
+pub fn load_config(dir: str) -> AppConfig needs { std.sys.Fs } {
+    if dir.len() == 0u64 { return default_config() }
+    let path = "${dir}/config.json"
+    let raw = std.sys.Fs.read_text(path) catch { _ => return default_config() }
+    let cfg = std.json.decode<AppConfig>(raw) catch { _ => return default_config() }
+    ensure_config_modules(mut cfg)
+    cfg
+}
+
+pub fn save_config(dir: str, cfg: AppConfig) needs { std.sys.Fs } {
+    if dir.len() == 0u64 { return }
+    let path = "${dir}/config.json"
+    let text = std.json.encode<AppConfig>(cfg)
+    let _ = std.sys.write_text(path, text) catch { _ => () }
+}
+
+pub fn load_static_metadata(mut s: AppState) needs { StatsMac } {
+    let buf: Vec<u8> = []
+    buf.resize_u8(256u64, 0u8)
+
+    let n_host = StatsMac.host_name(mut buf)
+    s.tel.host_name = read_str_buf(buf, n_host)
+    if s.tel.host_name.len() == 0u64 { s.tel.host_name = "Mac" }
+
+    let n_os = StatsMac.os_version(mut buf)
+    s.tel.os_version = read_str_buf(buf, n_os)
+
+    let n_cpu = StatsMac.cpu_brand(mut buf)
+    s.tel.cpu.brand = read_str_buf(buf, n_cpu)
+
+    let n_gpu = StatsMac.gpu_name(mut buf)
+    s.tel.gpu.name = read_str_buf(buf, n_gpu)
+
+    s.system_dark = StatsMac.is_dark_mode() != 0u32
+    s.tel.thermal_state = StatsMac.thermal_state()
+    s.cfg.launch_at_login = StatsMac.get_launch_at_login() != 0u32
+}
+
+pub fn sample_all(mut s: AppState) needs { StatsMac } {
+    s.tel.sample_count += 1u64
+    s.tel.thermal_state = StatsMac.thermal_state()
+
+    // CPU
+    let cpu = CCpuSample {}
+    StatsMac.sample_cpu(mut cpu)
+    s.tel.cpu.core_count = cpu.core_count
+    s.tel.cpu.physical_cores = cpu.physical_cores
+    s.tel.cpu.p_cores = cpu.p_cores
+    s.tel.cpu.e_cores = cpu.e_cores
+    s.tel.cpu.uptime_sec = cpu.uptime_sec
+    s.tel.cpu.freq_mhz = cpu.freq_mhz
+    s.tel.cpu.total_pct = cpu.total_pct
+    s.tel.cpu.user_pct = cpu.user_pct
+    s.tel.cpu.sys_pct = cpu.sys_pct
+    s.tel.cpu.idle_pct = cpu.idle_pct
+    s.tel.cpu.nice_pct = cpu.nice_pct
+    s.tel.cpu.load1 = cpu.load1
+    s.tel.cpu.load5 = cpu.load5
+    s.tel.cpu.load15 = cpu.load15
+    s.tel.cpu.valid = cpu.valid != 0u32
+    s.tel.cpu.core_pct.clear()
+    s.tel.cpu.core_kind.clear()
+    let nc = if cpu.core_count > 64u64 { 64u64 } else { cpu.core_count }
+    for i in 0..nc {
+        s.tel.cpu.core_pct.push(cpu.core_pct[i].to_f32())
+        s.tel.cpu.core_kind.push(cpu.core_kind[i])
+    }
+    if s.tel.cpu.valid {
+        s.tel.cpu.hist_total.push(cpu.total_pct.to_f32())
+        s.tel.cpu.hist_user.push(cpu.user_pct.to_f32())
+        s.tel.cpu.hist_sys.push(cpu.sys_pct.to_f32())
+    }
+
+    // GPU
+    let gpu = CGpuSample {}
+    StatsMac.sample_gpu(mut gpu)
+    s.tel.gpu.util_pct = gpu.util_pct
+    s.tel.gpu.renderer_pct = gpu.renderer_pct
+    s.tel.gpu.tiler_pct = gpu.tiler_pct
+    s.tel.gpu.temp_c = gpu.temp_c
+    s.tel.gpu.mem_used_bytes = gpu.mem_used_bytes
+    s.tel.gpu.mem_alloc_bytes = gpu.mem_alloc_bytes
+    s.tel.gpu.core_count = gpu.core_count
+    s.tel.gpu.freq_mhz = gpu.freq_mhz
+    s.tel.gpu.valid = gpu.valid != 0u32
+    if s.tel.gpu.valid {
+        s.tel.gpu.hist_util.push(gpu.util_pct.to_f32())
+        s.tel.gpu.hist_ren.push(gpu.renderer_pct.to_f32())
+    }
+
+    // RAM
+    let ram = CRamSample {}
+    StatsMac.sample_ram(mut ram)
+    s.tel.ram.total_bytes = ram.total_bytes
+    s.tel.ram.used_bytes = ram.used_bytes
+    s.tel.ram.app_bytes = ram.app_bytes
+    s.tel.ram.wired_bytes = ram.wired_bytes
+    s.tel.ram.active_bytes = ram.active_bytes
+    s.tel.ram.inactive_bytes = ram.inactive_bytes
+    s.tel.ram.compressed_bytes = ram.compressed_bytes
+    s.tel.ram.purgeable_bytes = ram.purgeable_bytes
+    s.tel.ram.cached_bytes = ram.cached_bytes
+    s.tel.ram.free_bytes = ram.free_bytes
+    s.tel.ram.swap_total_bytes = ram.swap_total_bytes
+    s.tel.ram.swap_used_bytes = ram.swap_used_bytes
+    s.tel.ram.swap_free_bytes = ram.swap_free_bytes
+    s.tel.ram.page_ins = ram.page_ins
+    s.tel.ram.page_outs = ram.page_outs
+    s.tel.ram.used_pct = ram.used_pct
+    s.tel.ram.pressure_pct = ram.pressure_pct
+    s.tel.ram.pressure_level = ram.pressure_level
+    s.tel.ram.valid = ram.valid != 0u32
+    if s.tel.ram.valid {
+        s.tel.ram.hist_used.push(ram.used_pct.to_f32())
+        s.tel.ram.hist_pressure.push(ram.pressure_pct.to_f32())
+    }
+
+    // Disk IO & volumes
+    let dio = CDiskIoSample {}
+    StatsMac.sample_disk_io(mut dio)
+    s.tel.disk.read_bps = dio.read_bps
+    s.tel.disk.write_bps = dio.write_bps
+    s.tel.disk.read_iops = dio.read_iops
+    s.tel.disk.write_iops = dio.write_iops
+    s.tel.disk.total_read_bytes = dio.total_read_bytes
+    s.tel.disk.total_write_bytes = dio.total_write_bytes
+    s.tel.disk.valid = dio.valid != 0u32
+    if s.tel.disk.valid {
+        s.tel.disk.hist_read.push(dio.read_bps.to_f32())
+        s.tel.disk.hist_write.push(dio.write_bps.to_f32())
+    }
+    s.tel.disk.volumes.clear()
+    let nv = if dio.volume_count > 8u32 { 8u32 } else { dio.volume_count }
+    for i in 0..nv {
+        let vi = CDiskVolumeInfo {}
+        if StatsMac.sample_disk_volume(i, mut vi) != 0u32 {
+            s.tel.disk.volumes.push(DiskVolume {
+                name: cbytes_to_str(vi.name)
+                mount: cbytes_to_str(vi.mount)
+                fs_type: cbytes_to_str(vi.fs_type)
+                smart: cbytes_to_str(vi.smart)
+                total_bytes: vi.total_bytes
+                free_bytes: vi.free_bytes
+                used_bytes: vi.used_bytes
+                is_root: vi.is_root != 0u32
+                is_removable: vi.is_removable != 0u32
+            })
+        }
+    }
+
+    // Network
+    let net = CNetSample {}
+    StatsMac.sample_net(mut net)
+    s.tel.net.rx_bps = net.rx_bps
+    s.tel.net.tx_bps = net.tx_bps
+    s.tel.net.rx_pps = net.rx_pps
+    s.tel.net.tx_pps = net.tx_pps
+    s.tel.net.total_rx_bytes = net.total_rx_bytes
+    s.tel.net.total_tx_bytes = net.total_tx_bytes
+    s.tel.net.active_iface = cbytes_to_str(net.active_iface)
+    s.tel.net.local_ipv4 = cbytes_to_str(net.local_ipv4)
+    s.tel.net.local_ipv6 = cbytes_to_str(net.local_ipv6)
+    s.tel.net.public_ipv4 = cbytes_to_str(net.public_ipv4)
+    s.tel.net.wifi_connected = net.wifi_connected != 0u32
+    s.tel.net.wifi_ssid = cbytes_to_str(net.wifi_ssid)
+    s.tel.net.wifi_band = cbytes_to_str(net.wifi_band)
+    s.tel.net.wifi_channel = net.wifi_channel
+    s.tel.net.wifi_rssi = net.wifi_rssi
+    s.tel.net.wifi_noise = net.wifi_noise
+    s.tel.net.wifi_tx_rate_mbps = net.wifi_tx_rate_mbps
+    s.tel.net.valid = net.valid != 0u32
+    if s.tel.net.valid {
+        s.tel.net.hist_rx.push(net.rx_bps.to_f32())
+        s.tel.net.hist_tx.push(net.tx_bps.to_f32())
+    }
+    s.tel.net.ifaces.clear()
+    let ni = if net.iface_count > 8u32 { 8u32 } else { net.iface_count }
+    for i in 0..ni {
+        let info = CNetIfaceInfo {}
+        if StatsMac.sample_net_iface(i, mut info) != 0u32 {
+            s.tel.net.ifaces.push(NetIface {
+                name: cbytes_to_str(info.name)
+                kind: cbytes_to_str(info.kind)
+                ipv4: cbytes_to_str(info.ipv4)
+                rx_bps: info.rx_bps
+                tx_bps: info.tx_bps
+                total_rx_bytes: info.total_rx_bytes
+                total_tx_bytes: info.total_tx_bytes
+                is_up: info.is_up != 0u32
+                is_wifi: info.is_wifi != 0u32
+            })
+        }
+    }
+
+    // Battery
+    let bat = CBatterySample {}
+    StatsMac.sample_battery(mut bat)
+    s.tel.bat.present = bat.present != 0u32
+    s.tel.bat.is_charging = bat.is_charging != 0u32
+    s.tel.bat.external_connected = bat.external_connected != 0u32
+    s.tel.bat.fully_charged = bat.fully_charged != 0u32
+    s.tel.bat.pct = bat.pct
+    s.tel.bat.health_pct = bat.health_pct
+    s.tel.bat.voltage_v = bat.voltage_v
+    s.tel.bat.amperage_a = bat.amperage_a
+    s.tel.bat.power_w = bat.power_w
+    s.tel.bat.temp_c = bat.temp_c
+    s.tel.bat.time_remaining_min = bat.time_remaining_min
+    s.tel.bat.cycle_count = bat.cycle_count
+    s.tel.bat.design_capacity_mah = bat.design_capacity_mah
+    s.tel.bat.max_capacity_mah = bat.max_capacity_mah
+    s.tel.bat.current_capacity_mah = bat.current_capacity_mah
+    s.tel.bat.adapter_watts = bat.adapter_watts
+    s.tel.bat.state_text = cbytes_to_str(bat.state_text)
+    s.tel.bat.valid = bat.valid != 0u32
+
+    // Sensors (the native sampler refreshes them on a background thread)
+    let sbuf: Vec<CSensorEntry> = []
+    for _ in 0..48u64 { sbuf.push(CSensorEntry {}) }
+    let ns = StatsMac.sample_sensors(mut sbuf.slice_mut(0u64, 48u64), 48u32)
+    s.tel.sensors.clear()
+    let hottest: f64 = 0.0
+    let has_temp = false
+    for i in 0..ns.to_u64() {
+        let e = sbuf[i]
+        if e.kind == 0u32 && e.value > hottest { hottest = e.value; has_temp = true }
+        s.tel.sensors.push(SensorItem {
+            name: cbytes_to_str(e.name)
+            kind: e.kind
+            value: e.value
+        })
+    }
+    if has_temp {
+        s.tel.sensor_hist.push(hottest.to_f32())
+    }
+
+    // Fans
+    let fbuf: Vec<CFanEntry> = []
+    for _ in 0..8u64 { fbuf.push(CFanEntry {}) }
+    let nf = StatsMac.sample_fans(mut fbuf.slice_mut(0u64, 8u64), 8u32)
+    s.tel.fans.clear()
+    let max_rpm: f64 = 0.0
+    for i in 0..nf.to_u64() {
+        let f = fbuf[i]
+        if f.actual_rpm > max_rpm { max_rpm = f.actual_rpm }
+        s.tel.fans.push(FanItem {
+            name: cbytes_to_str(f.name)
+            actual_rpm: f.actual_rpm
+            min_rpm: f.min_rpm
+            max_rpm: f.max_rpm
+            target_rpm: f.target_rpm
+            mode: f.mode
+        })
+    }
+    if nf > 0u32 {
+        s.tel.fan_hist.push(max_rpm.to_f32())
+    }
+
+    // Bluetooth (cached async in Obj-C)
+    let btbuf: Vec<CBtEntry> = []
+    for _ in 0..16u64 { btbuf.push(CBtEntry {}) }
+    let nbt = StatsMac.sample_bluetooth(mut btbuf.slice_mut(0u64, 16u64), 16u32)
+    s.tel.bt.clear()
+    for i in 0..nbt.to_u64() {
+        let b = btbuf[i]
+        s.tel.bt.push(BtItem {
+            name: cbytes_to_str(b.name)
+            connected: b.connected != 0u32
+            minor_kind: b.minor_kind
+            battery_pct: b.battery_pct
+            left_pct: b.left_pct
+            right_pct: b.right_pct
+            case_pct: b.case_pct
+        })
+    }
+
+    // Top processes (cached snapshot from the background sampler)
+    StatsMac.sample_procs()
+    s.tel.top_cpu.clear()
+    s.tel.top_ram.clear()
+    for i in 0..10u32 {
+        let pe = CProcEntry {}
+        if StatsMac.get_top_cpu_proc(i, mut pe) != 0u32 {
+            s.tel.top_cpu.push(ProcItem {
+                pid: pe.pid
+                name: cbytes_to_str(pe.name)
+                cpu_pct: pe.cpu_pct
+                mem_bytes: pe.mem_bytes
+            })
+        }
+        let pr = CProcEntry {}
+        if StatsMac.get_top_ram_proc(i, mut pr) != 0u32 {
+            s.tel.top_ram.push(ProcItem {
+                pid: pr.pid
+                name: cbytes_to_str(pr.name)
+                cpu_pct: pr.cpu_pct
+                mem_bytes: pr.mem_bytes
+            })
+        }
+    }
+
+    // Clocks
+    sample_clocks(mut s)
+}
+
+pub fn sample_clocks(mut s: AppState) needs { StatsMac } {
+    let lc = CClockInfo {}
+    let u24: u32 = if s.cfg.clock_24h { 1u32 } else { 0u32 }
+    let sec: u32 = if s.cfg.clock_seconds { 1u32 } else { 0u32 }
+    let local_b = std.bytes.of_str("local")
+    StatsMac.clock_in_tz(local_b.view_of(), u24, sec, mut lc)
+    s.tel.local_clock = ClockItem {
+        zone: "local"
+        time_str: cbytes_to_str(lc.time_str)
+        date_str: cbytes_to_str(lc.date_str)
+        tz_abbr: cbytes_to_str(lc.tz_abbr)
+        is_day: lc.is_day != 0i32
+        utc_offset_min: lc.utc_offset_min
+    }
+
+    s.tel.world_clocks.clear()
+    for z in s.cfg.world_zones {
+        let wc = CClockInfo {}
+        let zb = std.bytes.of_str(z)
+        StatsMac.clock_in_tz(zb.view_of(), u24, 0u32, mut wc)
+        s.tel.world_clocks.push(ClockItem {
+            zone: z.clone()
+            time_str: cbytes_to_str(wc.time_str)
+            date_str: cbytes_to_str(wc.date_str)
+            tz_abbr: cbytes_to_str(wc.tz_abbr)
+            is_day: wc.is_day != 0i32
+            utc_offset_min: wc.utc_offset_min
+        })
+    }
+}
+
+// ── Menu bar widget payload generation ─────────────────────────────────────
+
+priv fn fill_history_norm(mut dst: [f32; 60], h: History60, max_scale: f32) -> u32 {
+    let n = if h.len > 60u64 { 60u64 } else { h.len }
+    let scale = if max_scale <= 0.0001 { 1.0 } else { max_scale }
+    for i in 0..n {
+        dst[i] = clamp_f32(h.at(i) / scale, 0.0, 1.0)
+    }
+    n.to_u32()
+}
+
+priv fn temp_color_rgba(c: f64) -> u32 {
+    if c >= 85.0 { 0xFF453AFFu32 }
+    else if c >= 70.0 { 0xFF9F0AFFu32 }
+    else if c >= 55.0 { 0xFFD60AFFu32 }
+    else { 0x30D158FFu32 }
+}
+
+priv fn load_color_rgba(pct: f64, fallback: u32) -> u32 {
+    if pct >= 85.0 { 0xFF453AFFu32 }
+    else if pct >= 60.0 { 0xFF9F0AFFu32 }
+    else { fallback }
+}
+
+// ── Threshold alerts ───────────────────────────────────────────────────────
+
+pub fn hottest_temp_c(s: AppState) -> f64 {
+    let hottest: f64 = -1.0
+    for e in s.tel.sensors {
+        if e.kind == 0u32 && e.value > hottest { hottest = e.value }
+    }
+    if hottest < 0.0 && s.tel.bat.present && s.tel.bat.temp_c > 0.0 {
+        hottest = s.tel.bat.temp_c
+    }
+    hottest
+}
+
+/// Evaluates all enabled alerts with hysteresis latches.
+/// Returns a bitmask of alerts that crossed into their alert state.
+pub fn evaluate_alerts(mut s: AppState) -> u32 {
+    let fired: u32 = 0u32
+
+    // High CPU usage
+    if s.cfg.alert_cpu && s.tel.cpu.valid {
+        let thr = s.cfg.alert_cpu_pct.to_f64()
+        if s.tel.cpu.total_pct >= thr {
+            if !s.alert_cpu_active {
+                s.alert_cpu_active = true
+                fired = fired | ALERT_BIT_CPU
+            }
+        } else if s.tel.cpu.total_pct < thr - 5.0 {
+            s.alert_cpu_active = false
+        }
+    } else {
+        s.alert_cpu_active = false
+    }
+
+    // High memory usage
+    if s.cfg.alert_ram && s.tel.ram.valid {
+        let thr = s.cfg.alert_ram_pct.to_f64()
+        if s.tel.ram.used_pct >= thr {
+            if !s.alert_ram_active {
+                s.alert_ram_active = true
+                fired = fired | ALERT_BIT_RAM
+            }
+        } else if s.tel.ram.used_pct < thr - 5.0 {
+            s.alert_ram_active = false
+        }
+    } else {
+        s.alert_ram_active = false
+    }
+
+    // High temperature (hottest thermal sensor, or battery temp fallback)
+    let hottest = hottest_temp_c(s)
+    if s.cfg.alert_temp && hottest > 0.0 {
+        let thr = s.cfg.alert_temp_c.to_f64()
+        if hottest >= thr {
+            if !s.alert_temp_active {
+                s.alert_temp_active = true
+                fired = fired | ALERT_BIT_TEMP
+            }
+        } else if hottest < thr - 3.0 {
+            s.alert_temp_active = false
+        }
+    } else {
+        // Disabled or no temperature source: clear the latch so the next
+        // crossing fires again.
+        s.alert_temp_active = false
+    }
+
+    // Low battery while on battery power
+    if s.cfg.alert_battery && s.tel.bat.present && s.tel.bat.valid {
+        let thr = s.cfg.alert_battery_pct.to_f64()
+        if !s.tel.bat.external_connected && s.tel.bat.pct <= thr {
+            if !s.alert_bat_active {
+                s.alert_bat_active = true
+                fired = fired | ALERT_BIT_BATTERY
+            }
+        } else if s.tel.bat.external_connected || s.tel.bat.pct >= thr + 3.0 {
+            s.alert_bat_active = false
+        }
+    } else {
+        s.alert_bat_active = false
+    }
+
+    fired
+}
+
+pub fn alert_title(kind: u32) -> str {
+    match kind {
+        0u32 => "High CPU usage"
+        1u32 => "High memory usage"
+        2u32 => "High temperature"
+        _ => "Low battery"
+    }
+}
+
+pub fn alert_body(kind: u32, s: AppState) -> str {
+    match kind {
+        0u32 => "CPU usage is ${fmt_pct(s.tel.cpu.total_pct)} (alert at ${s.cfg.alert_cpu_pct}%)."
+        1u32 => "Memory usage is ${fmt_pct(s.tel.ram.used_pct)} (alert at ${s.cfg.alert_ram_pct}%)."
+        2u32 => {
+            let hottest = hottest_temp_c(s)
+            "Hottest sensor is ${fmt_temp(hottest, s.cfg.temp_unit)} (alert at ${fmt_temp(s.cfg.alert_temp_c.to_f64(), s.cfg.temp_unit)})."
+        }
+        _ => "Battery is at ${fmt_pct(s.tel.bat.pct)} while unplugged. Connect a charger."
+    }
+}
+
+pub fn push_widgets(s: AppState) needs { StatsMac } {
+    StatsMac.set_combined_mode(if s.cfg.combined_mode { 1u32 } else { 0u32 }, if s.cfg.paused { 1u32 } else { 0u32 })
+
+    for idx in 0..MOD_COUNT {
+        let id = idx.to_u32()
+        let mc = s.cfg.modules[idx]
+        let w = CWidgetRender {
+            module_id: id
+            enabled: if mc.enabled { 1u32 } else { 0u32 }
+            widget_kind: mc.widget
+            show_label: if mc.show_label { 1u32 } else { 0u32 }
+            colorize: if mc.colorize { 1u32 } else { 0u32 }
+            active: if s.popup_open && s.popup_module == id { 1u32 } else { 0u32 }
+            secondary_flag: if mc.chart_frame { 1u32 } else { 0u32 }
+            accent_rgba: module_accent_rgba(id)
+            secondary_rgba: module_secondary_rgba(id)
+            label: str_to_cbytes_16(module_short(id))
+        }
+
+        match id {
+            0u32 => { // CPU
+                let p = s.tel.cpu.total_pct
+                w.primary_pct = p
+                w.secondary_pct = s.tel.cpu.sys_pct
+                w.accent_rgba = if mc.colorize { load_color_rgba(p, module_accent_rgba(0u32)) } else { module_accent_rgba(0u32) }
+                w.line1 = str_to_cbytes_32(fmt_pct(p))
+                w.line2 = str_to_cbytes_32("U${fmt_fixed(s.tel.cpu.user_pct, 0u32)} S${fmt_fixed(s.tel.cpu.sys_pct, 0u32)}")
+                if mc.widget == W_BAR_CHART && s.tel.cpu.core_pct.len() > 2u64 {
+                    let bars = if s.tel.cpu.core_pct.len() > 16u64 { 16u64 } else { s.tel.cpu.core_pct.len() }
+                    for i in 0..bars {
+                        w.history[i] = clamp_f32(s.tel.cpu.core_pct[i] / 100.0, 0.0, 1.0)
+                        w.history2[i] = if i < s.tel.cpu.core_kind.len() && s.tel.cpu.core_kind[i] == 1u8 { 1.0 } else { 0.0 }
+                    }
+                    w.history_len = bars.to_u32()
+                } else {
+                    w.history_len = fill_history_norm(mut w.history, s.tel.cpu.hist_total, 100.0)
+                }
+            }
+            1u32 => { // GPU
+                let p = s.tel.gpu.util_pct
+                w.primary_pct = p
+                w.accent_rgba = if mc.colorize { load_color_rgba(p, module_accent_rgba(1u32)) } else { module_accent_rgba(1u32) }
+                w.line1 = str_to_cbytes_32(if s.tel.gpu.valid { fmt_pct(p) } else { "N/A" })
+                w.history_len = fill_history_norm(mut w.history, s.tel.gpu.hist_util, 100.0)
+            }
+            2u32 => { // RAM
+                let p = s.tel.ram.used_pct
+                w.primary_pct = p
+                let p_col = match s.tel.ram.pressure_level {
+                    1u32 => 0xFF9F0AFFu32
+                    2u32 => 0xFF453AFFu32
+                    _ => module_accent_rgba(2u32)
+                }
+                w.accent_rgba = p_col
+                w.line1 = str_to_cbytes_32(if mc.widget == W_STACK { fmt_bytes_short(s.tel.ram.used_bytes, true) } else { fmt_pct(p) })
+                w.line2 = str_to_cbytes_32(fmt_bytes_short(s.tel.ram.free_bytes, true))
+                w.history_len = fill_history_norm(mut w.history, s.tel.ram.hist_used, 100.0)
+            }
+            3u32 => { // Disk
+                let pct: f64 = if s.tel.disk.volumes.len() > 0u64 && s.tel.disk.volumes[0u64].total_bytes > 0u64 {
+                    s.tel.disk.volumes[0u64].used_bytes.to_f64() * 100.0 / s.tel.disk.volumes[0u64].total_bytes.to_f64()
+                } else { 0.0 }
+                w.primary_pct = pct
+                if mc.widget == W_SPEED {
+                    w.line1 = str_to_cbytes_32(fmt_speed(s.tel.disk.write_bps, false, s.cfg.base_1024))
+                    w.line2 = str_to_cbytes_32(fmt_speed(s.tel.disk.read_bps, false, s.cfg.base_1024))
+                } else {
+                    w.line1 = str_to_cbytes_32(fmt_pct(pct))
+                }
+                let mx1 = s.tel.disk.hist_read.max_val()
+                let mx2 = s.tel.disk.hist_write.max_val()
+                let mx = if mx1 > mx2 { mx1 } else { mx2 }
+                let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+                w.history_len = fill_history_norm(mut w.history, s.tel.disk.hist_read, scale)
+                let _ = fill_history_norm(mut w.history2, s.tel.disk.hist_write, scale)
+            }
+            4u32 => { // Network
+                let mx1 = s.tel.net.hist_rx.max_val()
+                let mx2 = s.tel.net.hist_tx.max_val()
+                let mx = if mx1 > mx2 { mx1 } else { mx2 }
+                let scale = if mx < 1024.0 { 1024.0 } else { mx * 1.15 }
+                w.history_len = fill_history_norm(mut w.history, s.tel.net.hist_rx, scale)
+                let _ = fill_history_norm(mut w.history2, s.tel.net.hist_tx, scale)
+                w.line1 = str_to_cbytes_32(fmt_speed(s.tel.net.tx_bps, s.cfg.net_bits, s.cfg.base_1024))
+                w.line2 = str_to_cbytes_32(fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024))
+                w.accent_rgba = if s.tel.net.active_iface.len() > 0u64 { 0x30D158FFu32 } else { 0x8E8E93FFu32 }
+                if mc.widget == W_LABEL {
+                    w.line1 = str_to_cbytes_32("↓${fmt_speed(s.tel.net.rx_bps, s.cfg.net_bits, s.cfg.base_1024)}")
+                }
+            }
+            5u32 => { // Battery
+                if !s.tel.bat.present {
+                    w.primary_pct = 100.0
+                    w.secondary_flag = 1u32
+                    w.line1 = str_to_cbytes_32("AC")
+                } else {
+                    w.primary_pct = s.tel.bat.pct
+                    w.secondary_flag = if s.tel.bat.is_charging { 1u32 } else { 0u32 }
+                    w.line1 = str_to_cbytes_32(fmt_pct(s.tel.bat.pct))
+                    w.accent_rgba = if s.tel.bat.is_charging { 0x30D158FFu32 } else { if s.tel.bat.pct <= 15.0 { 0xFF453AFFu32 } else { if s.tel.bat.pct <= 30.0 { 0xFF9F0AFFu32 } else { 0x32D74BFFu32 } } }
+                }
+            }
+            6u32 => { // Sensors
+                let hottest: f64 = 0.0
+                let pwr: f64 = 0.0
+                let has_t = false
+                let has_p = false
+                for e in s.tel.sensors {
+                    if e.kind == 0u32 && e.value > hottest { hottest = e.value; has_t = true }
+                    if e.kind == 1u32 && e.value > pwr { pwr = e.value; has_p = true }
+                }
+                if has_t {
+                    w.primary_pct = clamp_f64(hottest, 0.0, 100.0)
+                    w.line1 = str_to_cbytes_32(fmt_temp_short(hottest, s.cfg.temp_unit))
+                    w.accent_rgba = temp_color_rgba(hottest)
+                } else {
+                    w.line1 = str_to_cbytes_32(thermal_state_label(s.tel.thermal_state))
+                    w.accent_rgba = match s.tel.thermal_state {
+                        0u32 => 0x30D158FFu32
+                        1u32 => 0xFF9F0AFFu32
+                        _ => 0xFF453AFFu32
+                    }
+                }
+                w.line2 = str_to_cbytes_32(if has_p { "${fmt_fixed(pwr, 1u32)}W" } else { thermal_state_label(s.tel.thermal_state) })
+                w.history_len = fill_history_norm(mut w.history, s.tel.sensor_hist, 100.0)
+            }
+            7u32 => { // Fans
+                if s.tel.fans.len() > 0u64 {
+                    let f = s.tel.fans[0u64]
+                    let mx = if f.max_rpm > 0.0 { f.max_rpm } else { 6000.0 }
+                    w.primary_pct = clamp_f64(f.actual_rpm * 100.0 / mx, 0.0, 100.0)
+                    w.line1 = str_to_cbytes_32("${fmt_fixed(f.actual_rpm, 0u32)}")
+                    w.line2 = str_to_cbytes_32("RPM")
+                    w.history_len = fill_history_norm(mut w.history, s.tel.fan_hist, mx.to_f32())
+                } else {
+                    w.primary_pct = 0.0
+                    w.line1 = str_to_cbytes_32("0")
+                    w.line2 = str_to_cbytes_32("Passive")
+                    w.accent_rgba = 0x8E8E93FFu32
+                }
+            }
+            8u32 => { // Bluetooth
+                let conn: u64 = 0u64
+                for d in s.tel.bt { if d.connected { conn += 1u64 } }
+                w.line1 = str_to_cbytes_32("${conn}")
+                w.accent_rgba = if conn > 0u64 { 0x0A84FFFFu32 } else { 0x8E8E93FFu32 }
+            }
+            9u32 => { // Clock
+                w.line1 = str_to_cbytes_32(s.tel.local_clock.time_str)
+                w.line2 = str_to_cbytes_32(if s.cfg.clock_show_date { s.tel.local_clock.date_str } else { "" })
+            }
+            _ => ()
+        }
+        StatsMac.update_widget(w)
+    }
+    StatsMac.commit_widgets()
+}

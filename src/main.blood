@@ -1,0 +1,519 @@
+/// BloodStats entry point: orchestrates macOS menu bar items, FloatingPanel popup, Settings window, and telemetry polling.
+namespace stats
+
+pub fn shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
+    let theme = effective_theme(s)
+    let main_spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: MAIN_W, h: MAIN_H }
+            min: .Some(ui.Size { w: 820.0, h: 540.0 })
+            toolbar: .None
+            close: .Hide
+            visible: s.main_open
+        }
+        theme
+    }
+    sh.window_with(WinId.Main, "BloodStats", main_spec)
+    sh.on_close(.CloseMain)
+
+    let popup_h = popup_height_for(s.popup_module, s)
+    let popup_spec = ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: POPUP_W, h: popup_h }
+            origin: .Some(ui.app.Point.new(s.popup_x, s.popup_y))
+            focus: .Activating
+            ignores_mouse: false
+            close: .Hide
+            visible: s.popup_open
+        }
+        theme
+    }
+    sh.window_with(WinId.Popup, "BloodStats", popup_spec)
+    sh.on_close(.ClosePopup)
+
+    let settings_spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: SETTINGS_W, h: SETTINGS_H }
+            min: .Some(ui.Size { w: 660.0, h: 420.0 })
+            toolbar: .Unified { sidebar_w: 196.0 }
+            close: .Hide
+            visible: s.settings_open
+        }
+        theme
+    }
+    sh.window_with(WinId.Settings, "BloodStats Settings", settings_spec)
+    sh.on_close(.CloseSettings)
+
+    sh.on_quit(.QuitApp)
+    sh.every("poll", std.time.millis(s.cfg.update_ms.to_i64()), .Tick)
+    if s.wake_fd >= 0i32 {
+        sh.fd(s.wake_fd, .HostWake)
+    }
+}
+
+pub fn draw(id: WinId, s: AppState, mut v: ui.View<Msg>) {
+    match id {
+        .Main => draw_main(s, mut v)
+        .Popup => draw_popup(s, mut v)
+        .Settings => draw_settings(s, mut v)
+    }
+}
+
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Noop => ()
+        .HostWake => { s.pending_host_poll = true }
+        .Tick => {
+            if !s.cfg.paused {
+                s.pending_sample = true
+                s.pending_widgets = true
+            }
+        }
+        .ClosePopup => {
+            s.popup_open = false
+            s.pending_widgets = true
+        }
+        .CloseSettings => {
+            s.settings_open = false
+        }
+        .CloseMain => {
+            s.main_open = false
+        }
+        .OpenMain => {
+            s.main_open = true
+        }
+        .SelectMainPage(page) => {
+            s.main_page = page
+        }
+        .OpenSettings(tab) => {
+            s.popup_open = false
+            s.settings_tab = tab
+            s.settings_open = true
+            s.pending_widgets = true
+        }
+        .SelectSettingsTab(tab) => {
+            s.settings_tab = tab
+        }
+        .SelectPopupModule(id) => {
+            s.popup_module = id
+            s.popup_h = popup_height_for(id, s)
+            s.popup_open = true
+            s.pending_anchor = true
+            s.pending_widgets = true
+        }
+        .TogglePause => {
+            s.cfg.paused = !s.cfg.paused
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .ToggleCombined => {
+            s.cfg.combined_mode = !s.cfg.combined_mode
+            s.popup_open = false
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .RefreshNow => {
+            s.pending_sample = true
+            s.pending_widgets = true
+        }
+        .ToggleModuleEnabled(id) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].enabled = !s.cfg.modules[idx].enabled
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .SetModuleWidget(id, wk) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].widget = wk
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .ToggleModuleLabel(id) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].show_label = !s.cfg.modules[idx].show_label
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .ToggleModuleColorize(id) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].colorize = !s.cfg.modules[idx].colorize
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .ToggleModuleFrame(id) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].chart_frame = !s.cfg.modules[idx].chart_frame
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .ToggleCpuPeCores => {
+            if s.cfg.modules.len() > 0u64 {
+                s.cfg.modules[0u64].show_pe_cores = !s.cfg.modules[0u64].show_pe_cores
+                s.pending_save = true
+            }
+        }
+        .SetModuleProcs(id, count) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx].show_processes = count
+                s.pending_save = true
+            }
+        }
+        .ResetModule(id) => {
+            let idx = id.to_u64()
+            if idx < s.cfg.modules.len() {
+                s.cfg.modules[idx] = default_module_config(id)
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .SetAppearance(mode) => {
+            s.cfg.appearance = mode
+            s.pending_action = .ApplyAppearance
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .SetTempUnit(u) => {
+            s.cfg.temp_unit = u
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .SetNetBits(b) => {
+            s.cfg.net_bits = b
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .SetBase1024(b) => {
+            s.cfg.base_1024 = b
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .SetUpdateMs(ms) => {
+            s.cfg.update_ms = ms
+            s.pending_save = true
+        }
+        .TogglePublicIp => {
+            s.cfg.public_ip_enabled = !s.cfg.public_ip_enabled
+            s.pending_action = .RefreshIp
+            s.pending_save = true
+        }
+        .ToggleClock24h => {
+            s.cfg.clock_24h = !s.cfg.clock_24h
+            s.pending_sample = true
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .ToggleClockSeconds => {
+            s.cfg.clock_seconds = !s.cfg.clock_seconds
+            s.pending_sample = true
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .ToggleClockDate => {
+            s.cfg.clock_show_date = !s.cfg.clock_show_date
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .ToggleLaunchAtLogin => {
+            s.cfg.launch_at_login = !s.cfg.launch_at_login
+            s.pending_action = .ApplyLoginItem
+            s.pending_save = true
+        }
+        .ToggleAlert(kind) => {
+            match kind {
+                0u32 => {
+                    s.cfg.alert_cpu = !s.cfg.alert_cpu
+                    if !s.cfg.alert_cpu { s.alert_cpu_active = false }
+                }
+                1u32 => {
+                    s.cfg.alert_ram = !s.cfg.alert_ram
+                    if !s.cfg.alert_ram { s.alert_ram_active = false }
+                }
+                2u32 => {
+                    s.cfg.alert_temp = !s.cfg.alert_temp
+                    if !s.cfg.alert_temp { s.alert_temp_active = false }
+                }
+                _ => {
+                    s.cfg.alert_battery = !s.cfg.alert_battery
+                    if !s.cfg.alert_battery { s.alert_bat_active = false }
+                }
+            }
+            s.pending_save = true
+        }
+        .SetAlertThreshold(kind, val) => {
+            let v = clamp_alert_threshold(kind, val)
+            match kind {
+                0u32 => { s.cfg.alert_cpu_pct = v }
+                1u32 => { s.cfg.alert_ram_pct = v }
+                2u32 => { s.cfg.alert_temp_c = v }
+                _ => { s.cfg.alert_battery_pct = v }
+            }
+            s.pending_save = true
+        }
+        .TestNotification => { s.pending_action = .TestNotification }
+        .AddWorldZone(preset_idx) => {
+            let i = preset_idx.to_u64()
+            if i < 8u64 && s.cfg.world_zones.len() < 6u64 {
+                let z = PRESET_ZONES[i]
+                let exists = false
+                for cur in s.cfg.world_zones {
+                    if cur == z { exists = true }
+                }
+                if !exists {
+                    s.cfg.world_zones.push(z)
+                    s.pending_sample = true
+                    s.pending_save = true
+                }
+            }
+        }
+        .RemoveWorldZone(idx) => {
+            if idx < s.cfg.world_zones.len() {
+                let next: Vec<str> = []
+                for i in 0..s.cfg.world_zones.len() {
+                    if i != idx { next.push(s.cfg.world_zones[i].clone()) }
+                }
+                s.cfg.world_zones = move next
+                s.pending_sample = true
+                s.pending_save = true
+            }
+        }
+        .ResetAllConfig => {
+            s.cfg = default_config()
+            s.pending_action = .ApplyAppearance
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .OpenActivityMonitor => { s.pending_action = .ActivityMonitor }
+        .OpenNetworkSettings => { s.pending_action = .NetworkSettings }
+        .RefreshPublicIp => {
+            s.cfg.public_ip_enabled = true
+            s.pending_action = .RefreshIp
+            s.pending_save = true
+        }
+        .RefreshBluetooth => { s.pending_action = .RefreshBt }
+        .QuitApp => {
+            s.quit_now = true
+            cmds.quit()
+        }
+    }
+}
+
+// Invalidation flags: which windows must repaint after an external change.
+const INV_MAIN: u32 = 1u32
+const INV_POPUP: u32 = 2u32
+const INV_SETTINGS: u32 = 4u32
+const INV_ALL: u32 = 8u32
+
+priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
+    while true {
+        let ev = CEvent {}
+        if StatsMac.poll_event(mut ev) == 0u32 { break }
+        match ev.kind {
+            1u32 => { // EV_TOGGLE_POPUP
+                let target = if s.cfg.combined_mode { MOD_COMBINED } else { ev.module_id }
+                if s.popup_open && s.popup_module == target {
+                    s.popup_open = false
+                } else {
+                    s.popup_module = target
+                    s.popup_open = true
+                    s.pending_anchor = true
+                    if target == MOD_BLUETOOTH {
+                        StatsMac.trigger_bluetooth_refresh()
+                    }
+                    sample_all(mut s)
+                }
+                s.pending_widgets = true
+                inv = inv | INV_POPUP | INV_MAIN
+            }
+            2u32 => { // EV_OPEN_SETTINGS
+                s.popup_open = false
+                s.settings_tab = if ev.module_id < MOD_COUNT.to_u32() { ev.module_id } else { TAB_GENERAL }
+                s.settings_open = true
+                s.pending_widgets = true
+                inv = inv | INV_SETTINGS | INV_POPUP
+            }
+            3u32 => { // EV_DISMISS_POPUP
+                if s.popup_open {
+                    s.popup_open = false
+                    s.pending_widgets = true
+                    inv = inv | INV_POPUP
+                }
+            }
+            4u32 => { // EV_TOGGLE_PAUSE
+                s.cfg.paused = !s.cfg.paused
+                s.pending_widgets = true
+                s.pending_save = true
+                inv = inv | INV_ALL
+            }
+            5u32 => { // EV_TOGGLE_COMBINED
+                s.cfg.combined_mode = !s.cfg.combined_mode
+                s.popup_open = false
+                s.pending_widgets = true
+                s.pending_save = true
+                inv = inv | INV_POPUP | INV_SETTINGS
+            }
+            6u32 => { // EV_REFRESH
+                sample_all(mut s)
+                s.pending_widgets = true
+                inv = inv | INV_POPUP | INV_MAIN
+            }
+            7u32 => { // EV_THEME_CHANGED
+                s.system_dark = StatsMac.is_dark_mode() != 0u32
+                s.pending_widgets = true
+                inv = inv | INV_ALL
+            }
+            8u32 => { // EV_QUIT
+                s.quit_now = true
+            }
+            9u32 => { // EV_OPEN_MAIN (Dock icon click / context menu)
+                s.main_open = true
+                inv = inv | INV_MAIN
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.WindowHost, StatsMac, std.sys.Fs } {
+    let inv: u32 = 0u32
+    if s.pending_host_poll {
+        s.pending_host_poll = false
+        drain_host_events(mut s, mut inv)
+    }
+
+    if s.quit_now {
+        rt.request_quit()
+        return
+    }
+
+    let act = s.pending_action
+    s.pending_action = .None
+    match act {
+        .ActivityMonitor => StatsMac.open_activity_monitor()
+        .NetworkSettings => StatsMac.open_network_settings()
+        .RefreshIp => StatsMac.set_public_ip_enabled(if s.cfg.public_ip_enabled { 1u32 } else { 0u32 })
+        .RefreshBt => StatsMac.trigger_bluetooth_refresh()
+        .ApplyAppearance => {
+            StatsMac.set_app_appearance(s.cfg.appearance)
+            inv = inv | INV_ALL
+        }
+        .ApplyLoginItem => {
+            let ok = StatsMac.set_launch_at_login(if s.cfg.launch_at_login { 1u32 } else { 0u32 })
+            s.login_item_ok = ok != 0u32
+        }
+        .TestNotification => {
+            let tb = std.bytes.of_str("BloodStats")
+            let bb = std.bytes.of_str("Test notification — alerts are working.")
+            StatsMac.notify(tb.view_of(), bb.view_of())
+        }
+        .None => ()
+    }
+
+    if s.pending_sample {
+        s.pending_sample = false
+        sample_all(mut s)
+        inv = inv | INV_POPUP | INV_MAIN
+    }
+
+    // Evaluate threshold alerts after each sample and post macOS notifications
+    let fired = evaluate_alerts(mut s)
+    if fired != 0u32 {
+        for i in 0..4u64 {
+            let kind = i.to_u32()
+            if (fired & (1u32 << kind)) != 0u32 {
+                let tb = std.bytes.of_str(alert_title(kind))
+                let bb = std.bytes.of_str(alert_body(kind, s))
+                StatsMac.notify(tb.view_of(), bb.view_of())
+            }
+        }
+    }
+
+    if s.pending_anchor {
+        s.pending_anchor = false
+        let h = popup_height_for(s.popup_module, s)
+        s.popup_h = h
+        let ax: f32 = s.popup_x
+        let ay: f32 = s.popup_y
+        if StatsMac.anchor_panel_origin(s.popup_module, POPUP_W, h, mut ax, mut ay) != 0u32 {
+            s.popup_x = ax
+            s.popup_y = ay
+        }
+        inv = inv | INV_POPUP
+    }
+
+    if s.pending_widgets {
+        s.pending_widgets = false
+        push_widgets(s)
+        StatsMac.set_popup_active(if s.popup_open { 1u32 } else { 0u32 }, s.popup_module)
+        inv = inv | INV_POPUP | INV_MAIN
+    }
+
+    if s.pending_save {
+        s.pending_save = false
+        save_config(s.config_dir, s.cfg)
+    }
+
+    if (inv & INV_ALL) != 0u32 {
+        rt.invalidate_all()
+        rt.wake_now()
+    } else {
+        if (inv & INV_MAIN) != 0u32 { let _ = rt.invalidate(WinId.Main) }
+        if (inv & INV_POPUP) != 0u32 { rt.invalidate(WinId.Popup) }
+        if (inv & INV_SETTINGS) != 0u32 { let _ = rt.invalidate(WinId.Settings) }
+        if inv != 0u32 { rt.wake_now() }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, StatsMac, std.sys.Host } {
+        StatsMac.init()
+        defer StatsMac.shutdown()
+
+        let dir_buf: Vec<u8> = []
+        dir_buf.resize_u8(512u64, 0u8)
+        let dir_len = StatsMac.config_dir(mut dir_buf)
+        let cfg_dir = read_str_buf(dir_buf, dir_len)
+
+        let cfg = load_config(cfg_dir)
+        let s = AppState {
+            cfg: move cfg
+            config_dir: cfg_dir
+            wake_fd: StatsMac.wake_fd()
+        }
+        load_static_metadata(mut s)
+        StatsMac.set_app_appearance(s.cfg.appearance)
+        StatsMac.set_public_ip_enabled(if s.cfg.public_ip_enabled { 1u32 } else { 0u32 })
+
+        // Seed baseline delta counters and immediately take a valid first reading
+        sample_all(mut s)
+        sample_all(mut s)
+        StatsMac.trigger_bluetooth_refresh()
+        push_widgets(s)
+
+        let rt = ui.app.Runner.open<WinId, Msg>()
+        rt.set_quit_policy(.Explicit)
+        defer rt.close()
+
+        let armed = false
+        while rt.next(mut s, shell, draw, update) {
+            if !armed {
+                armed = true
+                StatsMac.arm_dock_reopen()
+            }
+            mac_sync(mut rt, mut s)
+            if s.quit_now { break }
+        }
+        save_config(s.config_dir, s.cfg)
+    }
+    0u8
+}

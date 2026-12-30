@@ -1,0 +1,686 @@
+/// Core types, configuration, telemetry snapshots, and UI messages for BloodStats.
+namespace stats
+
+pub const MOD_CPU: u32 = 0u32
+pub const MOD_GPU: u32 = 1u32
+pub const MOD_RAM: u32 = 2u32
+pub const MOD_DISK: u32 = 3u32
+pub const MOD_NETWORK: u32 = 4u32
+pub const MOD_BATTERY: u32 = 5u32
+pub const MOD_SENSORS: u32 = 6u32
+pub const MOD_FANS: u32 = 7u32
+pub const MOD_BLUETOOTH: u32 = 8u32
+pub const MOD_CLOCK: u32 = 9u32
+pub const MOD_COMBINED: u32 = 10u32
+pub const MOD_COUNT: u64 = 10u64
+
+pub const W_MINI: u32 = 0u32
+pub const W_LINE_CHART: u32 = 1u32
+pub const W_BAR_CHART: u32 = 2u32
+pub const W_PIE_CHART: u32 = 3u32
+pub const W_TACHOMETER: u32 = 4u32
+pub const W_LABEL: u32 = 5u32
+pub const W_SPEED: u32 = 6u32
+pub const W_BATTERY: u32 = 7u32
+pub const W_STACK: u32 = 8u32
+pub const W_STATE: u32 = 9u32
+pub const W_CLOCK: u32 = 10u32
+
+// Alert kinds, fired bitmask bits, and preset thresholds
+pub const ALERT_KIND_CPU: u32 = 0u32
+pub const ALERT_KIND_RAM: u32 = 1u32
+pub const ALERT_KIND_TEMP: u32 = 2u32
+pub const ALERT_KIND_BATTERY: u32 = 3u32
+
+pub const ALERT_BIT_CPU: u32 = 1u32
+pub const ALERT_BIT_RAM: u32 = 2u32
+pub const ALERT_BIT_TEMP: u32 = 4u32
+pub const ALERT_BIT_BATTERY: u32 = 8u32
+
+pub const ALERT_CPU_LEVELS: [u64; 4] = [70u64, 80u64, 90u64, 95u64]
+pub const ALERT_RAM_LEVELS: [u64; 4] = [70u64, 80u64, 90u64, 95u64]
+pub const ALERT_TEMP_LEVELS: [u64; 4] = [80u64, 90u64, 95u64, 100u64]
+pub const ALERT_BATTERY_LEVELS: [u64; 4] = [10u64, 15u64, 20u64, 30u64]
+
+pub const EV_NONE: u32 = 0u32
+pub const EV_TOGGLE_POPUP: u32 = 1u32
+pub const EV_OPEN_SETTINGS: u32 = 2u32
+pub const EV_DISMISS_POPUP: u32 = 3u32
+pub const EV_TOGGLE_PAUSE: u32 = 4u32
+pub const EV_TOGGLE_COMBINED: u32 = 5u32
+pub const EV_REFRESH: u32 = 6u32
+pub const EV_THEME_CHANGED: u32 = 7u32
+pub const EV_QUIT: u32 = 8u32
+pub const EV_OPEN_MAIN: u32 = 9u32
+
+pub const HIST_CAP: u64 = 60u64
+
+pub const POPUP_W: f32 = 336.0
+pub const SETTINGS_W: f32 = 760.0
+pub const SETTINGS_H: f32 = 560.0
+pub const MAIN_W: f32 = 908.0
+pub const MAIN_H: f32 = 640.0
+
+// ── Fixed-capacity ring buffer for live sparklines / area graphs ───────────
+
+@derive(Copy)
+pub struct History60 {
+    pub vals: [f32; 60] = [0.0; 60]
+    pub head: u64 = 0u64
+    pub len: u64 = 0u64
+}
+
+pub fn History60.new() -> History60 { History60 {} }
+
+pub fn History60.push(mut h: History60, v: f32) {
+    let clamped = if v < 0.0 { 0.0 } else { v }
+    h.vals[h.head] = clamped
+    h.head = (h.head + 1u64) % HIST_CAP
+    if h.len < HIST_CAP { h.len += 1u64 }
+}
+
+pub fn History60.at(h: History60, i: u64) -> f32 {
+    if h.len == 0u64 || i >= h.len { return 0.0 }
+    let start = if h.len < HIST_CAP { 0u64 } else { h.head }
+    let idx = (start + i) % HIST_CAP
+    h.vals[idx]
+}
+
+pub fn History60.max_val(h: History60) -> f32 {
+    let mx: f32 = 0.0
+    for i in 0..h.len {
+        let v = h.at(i)
+        if v > mx { mx = v }
+    }
+    mx
+}
+
+pub fn History60.avg_val(h: History60) -> f32 {
+    if h.len == 0u64 { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0..h.len { sum += h.at(i) }
+    sum / h.len.to_f32()
+}
+
+pub fn History60.latest(h: History60) -> f32 {
+    if h.len == 0u64 { return 0.0 }
+    h.at(h.len - 1u64)
+}
+
+pub fn History60.clear(mut h: History60) {
+    h.head = 0u64
+    h.len = 0u64
+    for i in 0..HIST_CAP { h.vals[i] = 0.0 }
+}
+
+// ── Names & metadata ───────────────────────────────────────────────────────
+
+pub fn module_name(id: u32) -> str {
+    match id {
+        0u32 => "CPU"
+        1u32 => "GPU"
+        2u32 => "Memory"
+        3u32 => "Disk"
+        4u32 => "Network"
+        5u32 => "Battery"
+        6u32 => "Sensors"
+        7u32 => "Fans"
+        8u32 => "Bluetooth"
+        9u32 => "Clock"
+        _ => "Overview"
+    }
+}
+
+pub fn module_short(id: u32) -> str {
+    match id {
+        0u32 => "CPU"
+        1u32 => "GPU"
+        2u32 => "RAM"
+        3u32 => "DSK"
+        4u32 => "NET"
+        5u32 => "BAT"
+        6u32 => "TMP"
+        7u32 => "FAN"
+        8u32 => "BT"
+        9u32 => "CLK"
+        _ => "ALL"
+    }
+}
+
+pub fn widget_name(kind: u32) -> str {
+    match kind {
+        0u32 => "Mini"
+        1u32 => "Line chart"
+        2u32 => "Bar chart"
+        3u32 => "Pie chart"
+        4u32 => "Tachometer"
+        5u32 => "Label"
+        6u32 => "Speed"
+        7u32 => "Battery"
+        8u32 => "Stack"
+        9u32 => "State"
+        10u32 => "Clock"
+        _ => "Mini"
+    }
+}
+
+pub fn module_widgets(id: u32) -> Vec<u32> {
+    match id {
+        0u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STACK, W_STATE]
+        1u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STATE]
+        2u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STACK, W_STATE]
+        3u32 => [W_MINI, W_BAR_CHART, W_PIE_CHART, W_SPEED, W_LINE_CHART, W_LABEL, W_STATE]
+        4u32 => [W_SPEED, W_LINE_CHART, W_LABEL, W_STATE]
+        5u32 => [W_BATTERY, W_MINI, W_PIE_CHART, W_BAR_CHART, W_LABEL, W_STATE]
+        6u32 => [W_MINI, W_LABEL, W_STACK, W_LINE_CHART, W_STATE]
+        7u32 => [W_MINI, W_TACHOMETER, W_LABEL, W_STACK, W_STATE]
+        8u32 => [W_STATE, W_LABEL, W_MINI]
+        9u32 => [W_CLOCK, W_LABEL]
+        _ => [W_MINI]
+    }
+}
+
+// Blood palette: crimson, rose, mulberry and amber accents with a cool steel
+// accent for cooling/network so dual-series charts stay distinguishable.
+pub fn module_accent_hex(id: u32) -> u32 {
+    match id {
+        0u32 => 0xFF2D3Fu32 // CPU — blood red
+        1u32 => 0xC95A96u32 // GPU — mulberry
+        2u32 => 0xFF6B8Au32 // RAM — rose
+        3u32 => 0xFFB24Au32 // Disk — amber
+        4u32 => 0x6FB3E0u32 // Network — steel
+        5u32 => 0x3FC98Bu32 // Battery — jade
+        6u32 => 0xFF3548u32 // Sensors — crimson
+        7u32 => 0x6FB3E0u32 // Fans — steel
+        8u32 => 0xE0508Au32 // Bluetooth — hibiscus
+        9u32 => 0xE8D8DAu32 // Clock — pale
+        _ => 0xFF2D3Fu32
+    }
+}
+
+pub fn module_accent_rgba(id: u32) -> u32 {
+    (module_accent_hex(id) << 8u32) | 0xFFu32
+}
+
+pub fn module_secondary_hex(id: u32) -> u32 {
+    match id {
+        0u32 => 0xFF9AA8u32 // System CPU — soft pink
+        1u32 => 0x8A6BD8u32 // Tiler — violet
+        2u32 => 0xFFB24Au32 // Wired — amber
+        3u32 => 0xFF6B8Au32 // Disk write — rose
+        4u32 => 0xFF6B8Au32 // Upload — rose
+        5u32 => 0x2FA873u32
+        6u32 => 0xFFB24Au32
+        7u32 => 0x4A8FC0u32
+        _ => 0x3FC98Bu32
+    }
+}
+
+pub fn module_secondary_rgba(id: u32) -> u32 {
+    (module_secondary_hex(id) << 8u32) | 0xFFu32
+}
+
+// ── Persisted user configuration ───────────────────────────────────────────
+
+@derive(std.Json, Eq)
+pub struct ModuleConfig {
+    pub enabled: bool = true
+    pub widget: u32 = W_MINI
+    pub show_label: bool = true
+    pub colorize: bool = false
+    pub chart_frame: bool = true
+    pub show_processes: u32 = 5u32
+    pub show_pe_cores: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct AppConfig {
+    pub version: u32 = 1u32
+    pub appearance: u32 = 0u32 // 0 = System, 1 = Dark, 2 = Light
+    pub combined_mode: bool = false
+    pub paused: bool = false
+    pub update_ms: u64 = 1000u64
+    pub temp_unit: u32 = 0u32 // 0 = C, 1 = F, 2 = K
+    pub net_bits: bool = false
+    pub base_1024: bool = false
+    pub public_ip_enabled: bool = false
+    pub clock_24h: bool = true
+    pub clock_seconds: bool = false
+    pub clock_show_date: bool = false
+    pub launch_at_login: bool = false
+    pub alert_cpu: bool = false
+    pub alert_cpu_pct: u64 = 90u64
+    pub alert_ram: bool = false
+    pub alert_ram_pct: u64 = 90u64
+    pub alert_temp: bool = false
+    pub alert_temp_c: u64 = 95u64
+    pub alert_battery: bool = false
+    pub alert_battery_pct: u64 = 15u64
+    pub world_zones: Vec<str> = ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"]
+    pub modules: Vec<ModuleConfig> = []
+}
+
+pub fn default_module_config(id: u32) -> ModuleConfig {
+    match id {
+        0u32 => ModuleConfig { enabled: true, widget: W_LINE_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 5u32, show_pe_cores: true }
+        1u32 => ModuleConfig { enabled: true, widget: W_MINI, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        2u32 => ModuleConfig { enabled: true, widget: W_BAR_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 5u32, show_pe_cores: false }
+        3u32 => ModuleConfig { enabled: true, widget: W_PIE_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        4u32 => ModuleConfig { enabled: true, widget: W_SPEED, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        5u32 => ModuleConfig { enabled: true, widget: W_BATTERY, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        6u32 => ModuleConfig { enabled: true, widget: W_MINI, show_label: true, colorize: true, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        7u32 => ModuleConfig { enabled: false, widget: W_MINI, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        8u32 => ModuleConfig { enabled: false, widget: W_STATE, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
+        9u32 => ModuleConfig { enabled: false, widget: W_CLOCK, show_label: false, colorize: false, chart_frame: false, show_processes: 0u32, show_pe_cores: false }
+        _ => ModuleConfig {}
+    }
+}
+
+pub fn default_config() -> AppConfig {
+    let mods: Vec<ModuleConfig> = []
+    for i in 0..MOD_COUNT {
+        mods.push(default_module_config(i.to_u32()))
+    }
+    AppConfig { modules: move mods }
+}
+
+pub fn clamp_alert_threshold(kind: u32, val: u64) -> u64 {
+    match kind {
+        0u32 => if val < 10u64 { 10u64 } else if val > 100u64 { 100u64 } else { val }
+        1u32 => if val < 10u64 { 10u64 } else if val > 100u64 { 100u64 } else { val }
+        2u32 => if val < 40u64 { 40u64 } else if val > 120u64 { 120u64 } else { val }
+        _ => if val < 5u64 { 5u64 } else if val > 50u64 { 50u64 } else { val }
+    }
+}
+
+pub fn ensure_config_modules(mut cfg: AppConfig) {
+    while cfg.modules.len() < MOD_COUNT {
+        let id = cfg.modules.len().to_u32()
+        cfg.modules.push(default_module_config(id))
+    }
+    if cfg.update_ms < 500u64 { cfg.update_ms = 500u64 }
+    if cfg.update_ms > 5000u64 { cfg.update_ms = 5000u64 }
+    cfg.alert_cpu_pct = clamp_alert_threshold(ALERT_KIND_CPU, cfg.alert_cpu_pct)
+    cfg.alert_ram_pct = clamp_alert_threshold(ALERT_KIND_RAM, cfg.alert_ram_pct)
+    cfg.alert_temp_c = clamp_alert_threshold(ALERT_KIND_TEMP, cfg.alert_temp_c)
+    cfg.alert_battery_pct = clamp_alert_threshold(ALERT_KIND_BATTERY, cfg.alert_battery_pct)
+}
+
+// ── Decoded pure-Blood telemetry state ─────────────────────────────────────
+
+pub struct CpuData {
+    pub brand: str = ""
+    pub core_count: u64 = 0u64
+    pub physical_cores: u64 = 0u64
+    pub p_cores: u64 = 0u64
+    pub e_cores: u64 = 0u64
+    pub uptime_sec: u64 = 0u64
+    pub freq_mhz: u64 = 0u64
+    pub total_pct: f64 = 0.0
+    pub user_pct: f64 = 0.0
+    pub sys_pct: f64 = 0.0
+    pub idle_pct: f64 = 100.0
+    pub nice_pct: f64 = 0.0
+    pub load1: f64 = 0.0
+    pub load5: f64 = 0.0
+    pub load15: f64 = 0.0
+    pub core_pct: Vec<f32> = []
+    pub core_kind: Vec<u8> = []
+    pub valid: bool = false
+    pub hist_total: History60 = History60 {}
+    pub hist_user: History60 = History60 {}
+    pub hist_sys: History60 = History60 {}
+}
+
+pub struct GpuData {
+    pub name: str = ""
+    pub util_pct: f64 = 0.0
+    pub renderer_pct: f64 = 0.0
+    pub tiler_pct: f64 = 0.0
+    pub temp_c: f64 = -1.0
+    pub mem_used_bytes: u64 = 0u64
+    pub mem_alloc_bytes: u64 = 0u64
+    pub core_count: u64 = 0u64
+    pub freq_mhz: u64 = 0u64
+    pub valid: bool = false
+    pub hist_util: History60 = History60 {}
+    pub hist_ren: History60 = History60 {}
+}
+
+pub struct RamData {
+    pub total_bytes: u64 = 0u64
+    pub used_bytes: u64 = 0u64
+    pub app_bytes: u64 = 0u64
+    pub wired_bytes: u64 = 0u64
+    pub active_bytes: u64 = 0u64
+    pub inactive_bytes: u64 = 0u64
+    pub compressed_bytes: u64 = 0u64
+    pub purgeable_bytes: u64 = 0u64
+    pub cached_bytes: u64 = 0u64
+    pub free_bytes: u64 = 0u64
+    pub swap_total_bytes: u64 = 0u64
+    pub swap_used_bytes: u64 = 0u64
+    pub swap_free_bytes: u64 = 0u64
+    pub page_ins: u64 = 0u64
+    pub page_outs: u64 = 0u64
+    pub used_pct: f64 = 0.0
+    pub pressure_pct: f64 = 0.0
+    pub pressure_level: u32 = 0u32
+    pub valid: bool = false
+    pub hist_used: History60 = History60 {}
+    pub hist_pressure: History60 = History60 {}
+}
+
+pub struct DiskVolume {
+    pub name: str = ""
+    pub mount: str = ""
+    pub fs_type: str = ""
+    pub smart: str = ""
+    pub total_bytes: u64 = 0u64
+    pub free_bytes: u64 = 0u64
+    pub used_bytes: u64 = 0u64
+    pub is_root: bool = false
+    pub is_removable: bool = false
+}
+
+pub struct DiskData {
+    pub read_bps: f64 = 0.0
+    pub write_bps: f64 = 0.0
+    pub read_iops: f64 = 0.0
+    pub write_iops: f64 = 0.0
+    pub total_read_bytes: u64 = 0u64
+    pub total_write_bytes: u64 = 0u64
+    pub valid: bool = false
+    pub volumes: Vec<DiskVolume> = []
+    pub hist_read: History60 = History60 {}
+    pub hist_write: History60 = History60 {}
+}
+
+pub struct NetIface {
+    pub name: str = ""
+    pub kind: str = ""
+    pub ipv4: str = ""
+    pub rx_bps: f64 = 0.0
+    pub tx_bps: f64 = 0.0
+    pub total_rx_bytes: u64 = 0u64
+    pub total_tx_bytes: u64 = 0u64
+    pub is_up: bool = false
+    pub is_wifi: bool = false
+}
+
+pub struct NetData {
+    pub rx_bps: f64 = 0.0
+    pub tx_bps: f64 = 0.0
+    pub rx_pps: f64 = 0.0
+    pub tx_pps: f64 = 0.0
+    pub total_rx_bytes: u64 = 0u64
+    pub total_tx_bytes: u64 = 0u64
+    pub active_iface: str = ""
+    pub local_ipv4: str = ""
+    pub local_ipv6: str = ""
+    pub public_ipv4: str = ""
+    pub wifi_connected: bool = false
+    pub wifi_ssid: str = ""
+    pub wifi_band: str = ""
+    pub wifi_channel: u32 = 0u32
+    pub wifi_rssi: i32 = 0i32
+    pub wifi_noise: i32 = 0i32
+    pub wifi_tx_rate_mbps: f64 = 0.0
+    pub valid: bool = false
+    pub ifaces: Vec<NetIface> = []
+    pub hist_rx: History60 = History60 {}
+    pub hist_tx: History60 = History60 {}
+}
+
+pub struct BatteryData {
+    pub present: bool = false
+    pub is_charging: bool = false
+    pub external_connected: bool = false
+    pub fully_charged: bool = false
+    pub pct: f64 = 0.0
+    pub health_pct: f64 = 0.0
+    pub voltage_v: f64 = 0.0
+    pub amperage_a: f64 = 0.0
+    pub power_w: f64 = 0.0
+    pub temp_c: f64 = 0.0
+    pub time_remaining_min: i64 = -1i64
+    pub cycle_count: u64 = 0u64
+    pub design_capacity_mah: u64 = 0u64
+    pub max_capacity_mah: u64 = 0u64
+    pub current_capacity_mah: u64 = 0u64
+    pub adapter_watts: u64 = 0u64
+    pub state_text: str = "AC Power"
+    pub valid: bool = false
+}
+
+pub struct SensorItem {
+    pub name: str = ""
+    pub kind: u32 = 0u32 // 0 temp, 1 power, 2 voltage, 3 current
+    pub value: f64 = 0.0
+}
+
+pub struct FanItem {
+    pub name: str = ""
+    pub actual_rpm: f64 = 0.0
+    pub min_rpm: f64 = 0.0
+    pub max_rpm: f64 = 6000.0
+    pub target_rpm: f64 = 0.0
+    pub mode: u32 = 0u32
+}
+
+pub struct BtItem {
+    pub name: str = ""
+    pub connected: bool = false
+    pub minor_kind: u32 = 0u32
+    pub battery_pct: i32 = -1i32
+    pub left_pct: i32 = -1i32
+    pub right_pct: i32 = -1i32
+    pub case_pct: i32 = -1i32
+}
+
+pub struct ProcItem {
+    pub pid: i32 = 0i32
+    pub name: str = ""
+    pub cpu_pct: f64 = 0.0
+    pub mem_bytes: u64 = 0u64
+}
+
+pub struct ClockItem {
+    pub zone: str = ""
+    pub time_str: str = ""
+    pub date_str: str = ""
+    pub tz_abbr: str = ""
+    pub is_day: bool = true
+    pub utc_offset_min: i32 = 0i32
+}
+
+pub struct Telemetry {
+    pub host_name: str = "Mac"
+    pub os_version: str = "macOS"
+    pub thermal_state: u32 = 0u32
+    pub cpu: CpuData = CpuData {}
+    pub gpu: GpuData = GpuData {}
+    pub ram: RamData = RamData {}
+    pub disk: DiskData = DiskData {}
+    pub net: NetData = NetData {}
+    pub bat: BatteryData = BatteryData {}
+    pub sensors: Vec<SensorItem> = []
+    pub sensor_hist: History60 = History60 {}
+    pub fans: Vec<FanItem> = []
+    pub fan_hist: History60 = History60 {}
+    pub bt: Vec<BtItem> = []
+    pub local_clock: ClockItem = ClockItem {}
+    pub world_clocks: Vec<ClockItem> = []
+    pub top_cpu: Vec<ProcItem> = []
+    pub top_ram: Vec<ProcItem> = []
+    pub sample_count: u64 = 0u64
+}
+
+// ── Window IDs & UI Messages ───────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum WinId {
+    Main
+    Popup
+    Settings
+}
+
+@derive(Copy, Eq)
+pub enum PendingAction {
+    None
+    ActivityMonitor
+    NetworkSettings
+    RefreshIp
+    RefreshBt
+    ApplyAppearance
+    ApplyLoginItem
+    TestNotification
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Noop
+    HostWake
+    Tick
+    ClosePopup
+    CloseSettings
+    CloseMain
+    OpenMain
+    OpenSettings(u32)
+    SelectSettingsTab(u32) // 0..9 module, 100 general
+    SelectMainPage(u32) // 0..9 module, 100 overview
+    SelectPopupModule(u32)
+    TogglePause
+    ToggleCombined
+    RefreshNow
+    ToggleModuleEnabled(u32)
+    SetModuleWidget(u32, u32)
+    ToggleModuleLabel(u32)
+    ToggleModuleColorize(u32)
+    ToggleModuleFrame(u32)
+    ToggleCpuPeCores
+    SetModuleProcs(u32, u32)
+    ResetModule(u32)
+    SetAppearance(u32)
+    SetTempUnit(u32)
+    SetNetBits(bool)
+    SetBase1024(bool)
+    SetUpdateMs(u64)
+    TogglePublicIp
+    ToggleClock24h
+    ToggleClockSeconds
+    ToggleClockDate
+    ToggleLaunchAtLogin
+    ToggleAlert(u32)
+    SetAlertThreshold(u32, u64)
+    TestNotification
+    AddWorldZone(u32)
+    RemoveWorldZone(u64)
+    ResetAllConfig
+    OpenActivityMonitor
+    OpenNetworkSettings
+    RefreshPublicIp
+    RefreshBluetooth
+    QuitApp
+}
+
+pub const TAB_GENERAL: u32 = 100u32
+
+pub struct AppState {
+    pub cfg: AppConfig = AppConfig {}
+    pub tel: Telemetry = Telemetry {}
+    pub config_dir: str = ""
+    pub wake_fd: i32 = -1i32
+    pub system_dark: bool = true
+    pub main_open: bool = true
+    pub main_page: u32 = TAB_GENERAL
+    pub popup_open: bool = false
+    pub popup_module: u32 = MOD_CPU
+    pub popup_x: f32 = 900.0
+    pub popup_y: f32 = 420.0
+    pub popup_h: f32 = 460.0
+    pub settings_open: bool = false
+    pub settings_tab: u32 = TAB_GENERAL
+    pub login_item_ok: bool = true
+    pub pending_host_poll: bool = false
+    pub pending_sample: bool = false
+    pub pending_widgets: bool = false
+    pub pending_anchor: bool = false
+    pub pending_save: bool = false
+    pub pending_action: PendingAction = .None
+    pub quit_now: bool = false
+    pub alert_cpu_active: bool = false
+    pub alert_ram_active: bool = false
+    pub alert_temp_active: bool = false
+    pub alert_bat_active: bool = false
+}
+
+pub fn effective_dark(s: AppState) -> bool {
+    match s.cfg.appearance {
+        1u32 => true
+        2u32 => false
+        _ => s.system_dark
+    }
+}
+
+pub fn effective_theme(s: AppState) -> ui.tokens.Theme {
+    if effective_dark(s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+}
+
+pub fn popup_height_for(id: u32, s: AppState) -> f32 {
+    let h = match id {
+        0u32 => {
+            let extra = if s.cfg.modules.len() > 0u64 && s.cfg.modules[0u64].show_processes > 0u32 { 138.0 } else { 0.0 }
+            352.0 + extra
+        }
+        1u32 => 372.0
+        2u32 => {
+            let extra = if s.cfg.modules.len() > 2u64 && s.cfg.modules[2u64].show_processes > 0u32 { 138.0 } else { 0.0 }
+            344.0 + extra
+        }
+        3u32 => {
+            let n = s.tel.disk.volumes.len()
+            let v = if n > 4u64 { 4u64 } else { if n == 0u64 { 1u64 } else { n } }
+            246.0 + v.to_f32() * 54.0
+        }
+        4u32 => {
+            let rows = s.tel.net.ifaces.len()
+            let r = if rows > 3u64 { 3u64 } else { rows }
+            336.0 + r.to_f32() * 32.0
+        }
+        5u32 => 368.0
+        6u32 => {
+            let n = s.tel.sensors.len()
+            let r = if n > 10u64 { 10u64 } else { if n == 0u64 { 2u64 } else { n } }
+            208.0 + r.to_f32() * 26.0
+        }
+        7u32 => {
+            let n = s.tel.fans.len()
+            if n == 0u64 { 210.0 } else { 184.0 + n.to_f32() * 88.0 }
+        }
+        8u32 => {
+            let n = s.tel.bt.len()
+            let r = if n > 6u64 { 6u64 } else { if n == 0u64 { 1u64 } else { n } }
+            152.0 + r.to_f32() * 44.0
+        }
+        9u32 => {
+            let n = s.tel.world_clocks.len()
+            let r = if n > 6u64 { 6u64 } else { n }
+            188.0 + r.to_f32() * 42.0
+        }
+        _ => 420.0
+    }
+    // Keep panels inside the screen; extra content scrolls.
+    if h > 640.0 { 640.0 } else { h }
+}
+
+pub const PRESET_ZONES: [str; 8] = [
+    "UTC",
+    "America/New_York",
+    "America/Los_Angeles",
+    "America/Chicago",
+    "Europe/London",
+    "Europe/Berlin",
+    "Asia/Kolkata",
+    "Asia/Tokyo",
+]

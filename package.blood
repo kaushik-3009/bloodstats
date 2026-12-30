@@ -1,0 +1,32 @@
+/// BloodStats — Native macOS menu bar system monitor built in Blood v0.0.26.
+Package {
+    name: "stats"
+    version: "0.1.0"
+    entry: "stats.main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["bstats_*"]
+        common: Link { include_dirs: ["macos"] }
+        macos: Link {
+            c_sources: ["macos/stats_telemetry.m", "macos/stats_statusbar.m"]
+            include_dirs: ["macos"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            frameworks: [
+                "AppKit",
+                "Foundation",
+                "CoreGraphics",
+                "CoreText",
+                "IOKit",
+                "CoreWLAN",
+                "IOBluetooth",
+                "ServiceManagement",
+                "UserNotifications",
+            ]
+        }
+    } }
+}

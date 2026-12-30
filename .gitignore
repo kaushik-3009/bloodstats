@@ -1,0 +1,15 @@
+# Build output
+build/
+
+# macOS
+.DS_Store
+
+# Tool and editor state
+.freebuff/
+.cloud-attachments/
+.vercel/
+node_modules/
+
+# Local logs and temp files
+*.log
+*.tmp

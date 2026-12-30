@@ -1,0 +1,209 @@
+/// Pure Blood unit tests for BloodStats formatting, ring buffers, config JSON, and reducer logic.
+namespace stats
+
+test "format bytes decimal and binary" {
+    assert fmt_bytes(512u64, false) == "512 B"
+    assert fmt_bytes(1500u64, false) == "1.5 KB"
+    assert fmt_bytes(1024u64, true) == "1.0 KiB"
+    assert fmt_bytes(16000000000u64, false) == "16.0 GB"
+    assert fmt_bytes_short(1073741824u64, true) == "1.0G"
+    assert fmt_bytes_short(16106127360u64, true) == "15G"
+}
+
+test "format speed bytes vs bits" {
+    assert fmt_speed(500.0, false, false) == "500 B/s"
+    assert fmt_speed(1000.0, false, false) == "1.0 KB/s"
+    assert fmt_speed(125000.0, true, false) == "1.0 Mb/s"
+    assert fmt_speed(1048576.0, false, true) == "1.0 MB/s"
+}
+
+test "format temperatures and durations" {
+    assert fmt_temp(0.0, 0u32) == "0.0°C"
+    assert fmt_temp(100.0, 1u32) == "212.0°F"
+    assert fmt_temp(0.0, 2u32) == "273K"
+    assert fmt_uptime(3661u64) == "1h 1m"
+    assert fmt_uptime(90061u64) == "1d 1h 1m"
+    assert fmt_minutes(-1i64) == "Calculating…"
+    assert fmt_minutes(125i64) == "2:05"
+    assert fmt_utc_offset(330i32) == "UTC+5:30"
+    assert zone_city("America/New_York") == "New York"
+}
+
+test "history60 wraps and aggregates accurately" {
+    let h = History60.new()
+    assert h.len == 0u64
+    for i in 0..70u64 {
+        h.push(i.to_f32())
+    }
+    assert h.len == 60u64
+    assert h.at(0u64) == 10.0
+    assert h.latest() == 69.0
+    assert h.max_val() == 69.0
+    h.clear()
+    assert h.len == 0u64
+}
+
+test "config JSON round-trip and module normalization" {
+    let cfg = default_config()
+    cfg.update_ms = 2000u64
+    cfg.combined_mode = true
+    cfg.modules[0u64].widget = W_TACHOMETER
+    let raw = std.json.encode<AppConfig>(cfg)
+    let back = std.json.decode<AppConfig>(raw)?
+    assert back.modules.len() == MOD_COUNT
+    assert back.update_ms == 2000u64
+    assert back.combined_mode
+    assert back.modules[0u64].widget == W_TACHOMETER
+}
+
+test "update reducer toggles module widget and flags side effects" {
+    let s = AppState { cfg: default_config() }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ToggleModuleEnabled(MOD_FANS), mut cmds)
+    assert s.cfg.modules[MOD_FANS.to_u64()].enabled
+    assert s.pending_widgets
+    assert s.pending_save
+
+    s.pending_widgets = false
+    update(mut s, .SetModuleWidget(MOD_CPU, W_BAR_CHART), mut cmds)
+    assert s.cfg.modules[0u64].widget == W_BAR_CHART
+    assert s.pending_widgets
+
+    update(mut s, .OpenSettings(MOD_RAM), mut cmds)
+    assert s.settings_open
+    assert s.settings_tab == MOD_RAM
+    assert !s.popup_open
+}
+
+test "alert thresholds clamp to safe ranges" {
+    assert clamp_alert_threshold(ALERT_KIND_CPU, 5u64) == 10u64
+    assert clamp_alert_threshold(ALERT_KIND_CPU, 80u64) == 80u64
+    assert clamp_alert_threshold(ALERT_KIND_CPU, 250u64) == 100u64
+    assert clamp_alert_threshold(ALERT_KIND_TEMP, 20u64) == 40u64
+    assert clamp_alert_threshold(ALERT_KIND_TEMP, 95u64) == 95u64
+    assert clamp_alert_threshold(ALERT_KIND_TEMP, 200u64) == 120u64
+    assert clamp_alert_threshold(ALERT_KIND_BATTERY, 1u64) == 5u64
+    assert clamp_alert_threshold(ALERT_KIND_BATTERY, 80u64) == 50u64
+}
+
+test "config JSON round-trip keeps alert settings" {
+    let cfg = default_config()
+    cfg.alert_cpu = true
+    cfg.alert_cpu_pct = 80u64
+    cfg.alert_temp = true
+    cfg.alert_temp_c = 100u64
+    cfg.alert_battery = true
+    cfg.alert_battery_pct = 20u64
+    let raw = std.json.encode<AppConfig>(cfg)
+    let back = std.json.decode<AppConfig>(raw)?
+    assert back.alert_cpu
+    assert back.alert_cpu_pct == 80u64
+    assert back.alert_temp
+    assert back.alert_temp_c == 100u64
+    assert back.alert_battery
+    assert back.alert_battery_pct == 20u64
+    assert !back.alert_ram
+}
+
+test "evaluate_alerts fires once per crossing with hysteresis" {
+    let s = AppState { cfg: default_config() }
+    s.cfg.alert_cpu = true
+    s.cfg.alert_cpu_pct = 80u64
+    s.tel.cpu.valid = true
+    s.tel.cpu.total_pct = 85.0
+    assert evaluate_alerts(mut s) == ALERT_BIT_CPU
+    assert evaluate_alerts(mut s) == 0u32
+    // Still above the release point: stay latched, do not re-fire
+    s.tel.cpu.total_pct = 77.0
+    assert evaluate_alerts(mut s) == 0u32
+    // Dropped far enough: latch resets
+    s.tel.cpu.total_pct = 70.0
+    assert evaluate_alerts(mut s) == 0u32
+    s.tel.cpu.total_pct = 90.0
+    assert evaluate_alerts(mut s) == ALERT_BIT_CPU
+}
+
+test "evaluate_alerts detects temperature and low battery" {
+    let s = AppState { cfg: default_config() }
+    s.cfg.alert_temp = true
+    s.cfg.alert_temp_c = 95u64
+    s.cfg.alert_battery = true
+    s.cfg.alert_battery_pct = 15u64
+    s.tel.sensors.push(SensorItem { name: "CPU E-Core", kind: 0u32, value: 96.0 })
+    s.tel.bat.valid = true
+    s.tel.bat.present = true
+    s.tel.bat.pct = 12.0
+    s.tel.bat.external_connected = false
+    let fired = evaluate_alerts(mut s)
+    assert (fired & ALERT_BIT_TEMP) != 0u32
+    assert (fired & ALERT_BIT_BATTERY) != 0u32
+    assert (fired & ALERT_BIT_CPU) == 0u32
+    // Plugging in the charger clears the battery latch
+    s.tel.bat.external_connected = true
+    assert evaluate_alerts(mut s) == 0u32
+    s.tel.bat.external_connected = false
+    assert evaluate_alerts(mut s) == ALERT_BIT_BATTERY
+}
+
+test "update reducer toggles alerts and thresholds" {
+    let s = AppState { cfg: default_config() }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ToggleAlert(ALERT_KIND_RAM), mut cmds)
+    assert s.cfg.alert_ram
+    assert s.pending_save
+    update(mut s, .SetAlertThreshold(ALERT_KIND_RAM, 200u64), mut cmds)
+    assert s.cfg.alert_ram_pct == 100u64
+    update(mut s, .TestNotification, mut cmds)
+    assert s.pending_action == .TestNotification
+}
+
+test "alert bits match kind shift and temperature latch resets" {
+    assert (1u32 << ALERT_KIND_CPU) == ALERT_BIT_CPU
+    assert (1u32 << ALERT_KIND_RAM) == ALERT_BIT_RAM
+    assert (1u32 << ALERT_KIND_TEMP) == ALERT_BIT_TEMP
+    assert (1u32 << ALERT_KIND_BATTERY) == ALERT_BIT_BATTERY
+
+    let s = AppState { cfg: default_config() }
+    s.cfg.alert_temp = true
+    s.cfg.alert_temp_c = 95u64
+    s.tel.sensors.push(SensorItem { name: "CPU", kind: 0u32, value: 96.0 })
+    assert evaluate_alerts(mut s) == ALERT_BIT_TEMP
+    assert evaluate_alerts(mut s) == 0u32
+    // Disable: latch must clear so a later re-enable fires again.
+    s.cfg.alert_temp = false
+    assert evaluate_alerts(mut s) == 0u32
+    assert !s.alert_temp_active
+    s.cfg.alert_temp = true
+    assert evaluate_alerts(mut s) == ALERT_BIT_TEMP
+    // Sensor source disappears (no sensors, no battery): latch must also clear.
+    s.tel.sensors.clear()
+    assert evaluate_alerts(mut s) == 0u32
+    assert !s.alert_temp_active
+}
+
+test "battery temperature is used only as fallback" {
+    let s = AppState { cfg: default_config() }
+    s.tel.bat.present = true
+    s.tel.bat.temp_c = 42.0
+    s.tel.bat.valid = true
+    assert hottest_temp_c(s) == 42.0
+    s.tel.sensors.push(SensorItem { name: "CPU", kind: 0u32, value: 61.0 })
+    assert hottest_temp_c(s) == 61.0
+    s.tel.bat.temp_c = 0.0
+    assert hottest_temp_c(s) == 61.0
+}
+
+test "update reducer manages main window and pages" {
+    let s = AppState { cfg: default_config() }
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.main_open
+    assert s.main_page == TAB_GENERAL
+    update(mut s, .CloseMain, mut cmds)
+    assert !s.main_open
+    update(mut s, .OpenMain, mut cmds)
+    assert s.main_open
+    update(mut s, .SelectMainPage(MOD_NETWORK), mut cmds)
+    assert s.main_page == MOD_NETWORK
+    update(mut s, .SelectMainPage(TAB_GENERAL), mut cmds)
+    assert s.main_page == TAB_GENERAL
+}

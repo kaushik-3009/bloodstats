@@ -1,7 +1,7 @@
 /// BloodStats — Native macOS menu bar system monitor built in Blood v0.0.26.
 Package {
     name: "stats"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "stats.main"
     toolchain: "0.0.26"
     deps: [

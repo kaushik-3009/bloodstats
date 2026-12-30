@@ -16,12 +16,12 @@ pub fn shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
     sh.window_with(WinId.Main, "BloodStats", main_spec)
     sh.on_close(.CloseMain)
 
-    let popup_h = popup_height_for(s.popup_module, s)
+    let popup_h = s.popup_h
     let popup_spec = ui.app.WindowSpec {
         kind: .FloatingPanel {
             size: ui.Size { w: POPUP_W, h: popup_h }
             origin: .Some(ui.app.Point.new(s.popup_x, s.popup_y))
-            focus: .Activating
+            focus: .NonActivating
             ignores_mouse: false
             close: .Hide
             visible: s.popup_open
@@ -45,7 +45,7 @@ pub fn shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
     sh.on_close(.CloseSettings)
 
     sh.on_quit(.QuitApp)
-    sh.every("poll", std.time.millis(s.cfg.update_ms.to_i64()), .Tick)
+    sh.every("poll", std.time.millis(250i64), .Tick)
     if s.wake_fd >= 0i32 {
         sh.fd(s.wake_fd, .HostWake)
     }
@@ -59,15 +59,31 @@ pub fn draw(id: WinId, s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
+pub fn hide_quit_process(mut s: AppState, pr: ProcItem) {
+    let fresh: Vec<HiddenProcess> = []
+    for hidden in s.quit_hidden {
+        if hidden.until_tick > s.poll_tick { fresh.push(hidden.clone()) }
+    }
+    fresh.push(HiddenProcess { pid: pr.pid, started_at: pr.started_at, until_tick: s.poll_tick + 24u64 })
+    s.quit_hidden = move fresh
+}
+
+pub fn process_visible(s: AppState, pr: ProcItem) -> bool {
+    for hidden in s.quit_hidden {
+        if hidden.pid == pr.pid && hidden.started_at == pr.started_at && hidden.until_tick > s.poll_tick {
+            return false
+        }
+    }
+    true
+}
+
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Noop => ()
         .HostWake => { s.pending_host_poll = true }
         .Tick => {
-            if !s.cfg.paused {
-                s.pending_sample = true
-                s.pending_widgets = true
-            }
+            s.poll_tick += 1u64
+            s.pending_poll = true
         }
         .ClosePopup => {
             s.popup_open = false
@@ -75,6 +91,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .CloseSettings => {
             s.settings_open = false
+            s.pending_settings_focus = false
         }
         .CloseMain => {
             s.main_open = false
@@ -89,14 +106,15 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.popup_open = false
             s.settings_tab = tab
             s.settings_open = true
+            s.pending_settings_focus = true
             s.pending_widgets = true
         }
         .SelectSettingsTab(tab) => {
             s.settings_tab = tab
         }
         .SelectPopupModule(id) => {
+            if id != MOD_COMBINED && !module_monitoring(s, id) { return }
             s.popup_module = id
-            s.popup_h = popup_height_for(id, s)
             s.popup_open = true
             s.pending_anchor = true
             s.pending_widgets = true
@@ -113,8 +131,20 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending_save = true
         }
         .RefreshNow => {
-            s.pending_sample = true
+            s.pending_action = .RefreshTelemetry
             s.pending_widgets = true
+        }
+        .ToggleModuleMonitoring(id) => {
+            if id.to_u64() < s.cfg.modules.len() {
+                let mc = s.cfg.modules[id.to_u64()]
+                s.cfg.modules[id.to_u64()].monitoring = !mc.monitoring
+                if mc.monitoring {
+                    clear_module_data(mut s.tel, id)
+                    if s.popup_module == id { s.popup_open = false }
+                }
+                s.pending_widgets = true
+                s.pending_save = true
+            }
         }
         .ToggleModuleEnabled(id) => {
             let idx = id.to_u64()
@@ -128,6 +158,13 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let idx = id.to_u64()
             if idx < s.cfg.modules.len() {
                 s.cfg.modules[idx].widget = wk
+                s.pending_widgets = true
+                s.pending_save = true
+            }
+        }
+        .SetWidgetAlignment(id, alignment) => {
+            if id.to_u64() < s.cfg.modules.len() && alignment <= 3u32 {
+                s.cfg.modules[id.to_u64()].text_alignment = alignment
                 s.pending_widgets = true
                 s.pending_save = true
             }
@@ -165,20 +202,48 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetModuleProcs(id, count) => {
             let idx = id.to_u64()
             if idx < s.cfg.modules.len() {
-                s.cfg.modules[idx].show_processes = count
+                    s.cfg.modules[idx].show_processes = if count <= MAX_PROCESSES { count } else { MAX_PROCESSES }
                 s.pending_save = true
+            }
+        }
+        .EditProcessFilter(id, change) => {
+            if id == MOD_CPU { let _ = s.cpu_filter.apply_change(change) }
+            else { let _ = s.ram_filter.apply_change(change) }
+        }
+        .ToggleProcessGrouping(id) => {
+            if id == MOD_CPU { s.cpu_grouped = !s.cpu_grouped }
+            else { s.ram_grouped = !s.ram_grouped }
+        }
+        .QuitProcess(id, pid, started_at) => {
+            if id != MOD_CPU && id != MOD_RAM { return }
+            let procs = if id == MOD_CPU { s.tel.top_cpu } else { s.tel.top_ram }
+            for pr in procs {
+                if pr.pid == pid && pr.started_at == started_at && started_at != 0u64 {
+                    s.selected_process = ProcItem { pid: pid, started_at: started_at, name: pr.name.clone() }
+                    s.process_module = id
+                    s.process_feedback = ""
+                    s.pending_action = .QuitProcess
+                    break
+                }
             }
         }
         .ResetModule(id) => {
             let idx = id.to_u64()
             if idx < s.cfg.modules.len() {
-                s.cfg.modules[idx] = default_module_config(id)
+                    s.cfg.modules[idx] = default_module_config(id)
                 s.pending_widgets = true
                 s.pending_save = true
             }
         }
         .SetAppearance(mode) => {
             s.cfg.appearance = mode
+            s.pending_action = .ApplyAppearance
+            s.pending_widgets = true
+            s.pending_save = true
+        }
+        .SetPalette(dark, choice) => {
+            if dark { s.cfg.dark_palette = choice }
+            else { s.cfg.light_palette = choice }
             s.pending_action = .ApplyAppearance
             s.pending_widgets = true
             s.pending_save = true
@@ -198,9 +263,11 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending_widgets = true
             s.pending_save = true
         }
-        .SetUpdateMs(ms) => {
-            s.cfg.update_ms = ms
-            s.pending_save = true
+        .SetModulePolling(id, ms) => {
+            if id.to_u64() < MOD_COUNT {
+                s.cfg.modules[id.to_u64()].polling_ms = clamp_polling_ms(id, ms)
+                s.pending_save = true
+            }
         }
         .TogglePublicIp => {
             s.cfg.public_ip_enabled = !s.cfg.public_ip_enabled
@@ -320,7 +387,8 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
         if StatsMac.poll_event(mut ev) == 0u32 { break }
         match ev.kind {
             1u32 => { // EV_TOGGLE_POPUP
-                let target = if s.cfg.combined_mode { MOD_COMBINED } else { ev.module_id }
+                    let target = if s.cfg.combined_mode { MOD_COMBINED } else { ev.module_id }
+                if target != MOD_COMBINED && !module_monitoring(s, target) { continue }
                 if s.popup_open && s.popup_module == target {
                     s.popup_open = false
                 } else {
@@ -330,7 +398,6 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
                     if target == MOD_BLUETOOTH {
                         StatsMac.trigger_bluetooth_refresh()
                     }
-                    sample_all(mut s)
                 }
                 s.pending_widgets = true
                 inv = inv | INV_POPUP | INV_MAIN
@@ -339,6 +406,7 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
                 s.popup_open = false
                 s.settings_tab = if ev.module_id < MOD_COUNT.to_u32() { ev.module_id } else { TAB_GENERAL }
                 s.settings_open = true
+                s.pending_settings_focus = true
                 s.pending_widgets = true
                 inv = inv | INV_SETTINGS | INV_POPUP
             }
@@ -357,13 +425,13 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
             }
             5u32 => { // EV_TOGGLE_COMBINED
                 s.cfg.combined_mode = !s.cfg.combined_mode
-                s.popup_open = false
+                    s.popup_open = false
                 s.pending_widgets = true
                 s.pending_save = true
                 inv = inv | INV_POPUP | INV_SETTINGS
             }
             6u32 => { // EV_REFRESH
-                sample_all(mut s)
+                StatsMac.request_refresh()
                 s.pending_widgets = true
                 inv = inv | INV_POPUP | INV_MAIN
             }
@@ -375,7 +443,7 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
             8u32 => { // EV_QUIT
                 s.quit_now = true
             }
-            9u32 => { // EV_OPEN_MAIN (Dock icon click / context menu)
+            9u32 => { // EV_OPEN_MAIN (Finder reopen / context menu)
                 s.main_open = true
                 inv = inv | INV_MAIN
             }
@@ -401,8 +469,11 @@ priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.
     match act {
         .ActivityMonitor => StatsMac.open_activity_monitor()
         .NetworkSettings => StatsMac.open_network_settings()
-        .RefreshIp => StatsMac.set_public_ip_enabled(if s.cfg.public_ip_enabled { 1u32 } else { 0u32 })
-        .RefreshBt => StatsMac.trigger_bluetooth_refresh()
+        .RefreshIp => apply_public_ip(s)
+        .RefreshTelemetry => StatsMac.request_refresh()
+        .RefreshBt => {
+            if module_monitoring(s, MOD_BLUETOOTH) { StatsMac.trigger_bluetooth_refresh() }
+        }
         .ApplyAppearance => {
             StatsMac.set_app_appearance(s.cfg.appearance)
             inv = inv | INV_ALL
@@ -416,16 +487,42 @@ priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.
             let bb = std.bytes.of_str("Test notification — alerts are working.")
             StatsMac.notify(tb.view_of(), bb.view_of())
         }
+        .QuitProcess => {
+            let pr = s.selected_process
+            let result = StatsMac.quit_process(pr.pid, pr.started_at)
+            let name = truncate_label(pr.name, 23u64)
+            if result == 1u32 || result == 2u32 {
+                hide_quit_process(mut s, pr)
+                s.process_feedback = ""
+            } else {
+                s.process_feedback = "Couldn’t quit ${name}."
+            }
+            s.selected_process = ProcItem {}
+            inv = inv | INV_MAIN | INV_POPUP
+        }
         .None => ()
     }
 
+    StatsMac.set_process_lists_visible(if process_lists_visible(s) { 1u32 } else { 0u32 })
+
+    if s.pending_settings_focus && StatsMac.focus_settings() != 0u32 {
+        s.pending_settings_focus = false
+    }
     if s.pending_sample {
         s.pending_sample = false
-        sample_all(mut s)
+        if module_monitoring(s, MOD_CLOCK) { sample_clocks(mut s) }
         inv = inv | INV_POPUP | INV_MAIN
     }
+    if s.pending_poll {
+        s.pending_poll = false
+        let changed = StatsMac.take_changed_modules()
+        if changed != 0u32 {
+            sample_modules(mut s, changed)
+            s.pending_widgets = true
+            inv = inv | INV_POPUP | INV_MAIN
+        }
+    }
 
-    // Evaluate threshold alerts after each sample and post macOS notifications
     let fired = evaluate_alerts(mut s)
     if fired != 0u32 {
         for i in 0..4u64 {
@@ -438,13 +535,16 @@ priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.
         }
     }
 
-    if s.pending_anchor {
+    let requested_height = popup_height_for(s.popup_module, s)
+    if s.popup_open && (s.pending_anchor || s.popup_requested_height != requested_height) {
         s.pending_anchor = false
-        let h = popup_height_for(s.popup_module, s)
-        s.popup_h = h
+        s.popup_requested_height = requested_height
+        s.popup_h = requested_height
         let ax: f32 = s.popup_x
         let ay: f32 = s.popup_y
-        if StatsMac.anchor_panel_origin(s.popup_module, POPUP_W, h, mut ax, mut ay) != 0u32 {
+        let height = requested_height
+        if StatsMac.anchor_panel_origin(s.popup_module, POPUP_W, requested_height, mut ax, mut ay, mut height) != 0u32 {
+            s.popup_h = height
             s.popup_x = ax
             s.popup_y = ay
         }
@@ -460,6 +560,8 @@ priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.
 
     if s.pending_save {
         s.pending_save = false
+        apply_polling(s)
+        apply_public_ip(s)
         save_config(s.config_dir, s.cfg)
     }
 
@@ -492,12 +594,9 @@ pub fn main() -> u8 {
         }
         load_static_metadata(mut s)
         StatsMac.set_app_appearance(s.cfg.appearance)
-        StatsMac.set_public_ip_enabled(if s.cfg.public_ip_enabled { 1u32 } else { 0u32 })
-
-        // Seed baseline delta counters and immediately take a valid first reading
-        sample_all(mut s)
-        sample_all(mut s)
-        StatsMac.trigger_bluetooth_refresh()
+        apply_public_ip(s)
+        apply_polling(s)
+        if module_monitoring(s, MOD_CLOCK) { sample_clocks(mut s) }
         push_widgets(s)
 
         let rt = ui.app.Runner.open<WinId, Msg>()
@@ -508,7 +607,7 @@ pub fn main() -> u8 {
         while rt.next(mut s, shell, draw, update) {
             if !armed {
                 armed = true
-                StatsMac.arm_dock_reopen()
+                StatsMac.finish_launching()
             }
             mac_sync(mut rt, mut s)
             if s.quit_now { break }

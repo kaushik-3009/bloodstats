@@ -7,7 +7,7 @@ priv fn sidebar_item(mut v: ui.View<Msg>, key: str, label: str, tab_id: u32, act
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.surface_alt)
-        radius: 8.0
+        radius: CONTROL_RADIUS
         pad: ui.Insets.xy(10.0, 6.0)
     })
     let lbl_st = v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
@@ -29,7 +29,7 @@ priv fn setting_card(mut v: ui.View<Msg>, key: str, title: str, color: ui.Color,
         bg: .Some(p.surface)
         border_w: 1.0
         border: .Some(p.border)
-        radius: 12.0
+        radius: CARD_RADIUS
         corners: .Squircle
         pad: ui.Insets.all(14.0)
     })
@@ -46,18 +46,20 @@ priv fn setting_card(mut v: ui.View<Msg>, key: str, title: str, color: ui.Color,
     }
 }
 
-priv fn chip_btn(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg: Msg, accent: ui.Color, p: Palette) {
+priv fn chip_btn(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, accent: ui.Color, p: Palette) {
+    let selected_fill = ui.Color.mix_srgb(p.surface, accent, 0.22)
     let st = v.style(ui.Style {
-        bg: .Some(if selected { accent } else { p.surface_alt })
-        hover_bg: .Some(if selected { accent } else { p.track })
+        bg: .Some(if selected { selected_fill } else { p.surface_alt })
+        hover_bg: .Some(if selected { selected_fill } else { p.track })
         border_w: 1.0
         border: .Some(if selected { accent } else { p.border })
-        radius: 7.0
+        radius: CONTROL_RADIUS
+        corners: .Squircle
         pad: ui.Insets.xy(10.0, 5.0)
-        color: .Some(if selected { ui.Color.from_rgb(0xFFFFFFu32, 1.0) } else { p.text })
+        color: .Some(p.text)
         font: ui.Font.sized(11.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
     })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
 priv fn alert_threshold_row(mut v: ui.View<Msg>, key: str, kind: u32, current: u64, levels: [u64; 4], suffix: str, accent: ui.Color, p: Palette) {
@@ -86,11 +88,24 @@ priv fn draw_general_settings(s: AppState, theme: ui.tokens.Theme, p: Palette, m
     setting_card(mut v, "gen_ui", "APPEARANCE & MENU BAR", p.blue, p) { mut v =>
         v.row("ap_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-            v.text("ap_l", "Theme", ls)
+            v.text("ap_l", "Appearance", ls)
             v.space()
             chip_btn(mut v, "ap_sys", "System", s.cfg.appearance == 0u32, .SetAppearance(0u32), p.blue, p)
             chip_btn(mut v, "ap_dark", "Dark", s.cfg.appearance == 1u32, .SetAppearance(1u32), p.blue, p)
             chip_btn(mut v, "ap_light", "Light", s.cfg.appearance == 2u32, .SetAppearance(2u32), p.blue, p)
+        }
+        for dark in [false, true] {
+            let choice = if dark { s.cfg.dark_palette } else { s.cfg.light_palette }
+            let label = if dark { "Dark palette" } else { "Light palette" }
+            v.row("palette_${label}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+                v.text("palette_label_${label}", label, ls)
+                v.space()
+                for i in 0..PALETTE_NAMES.len() {
+                    let swatch = palette(dark, i.to_u32())
+                    chip_btn(mut v, "palette_${label}_${i}", PALETTE_NAMES[i], choice == i.to_u32(), .SetPalette(dark, i.to_u32()), swatch.blue, p)
+                }
+            }
         }
         ui.kit.divider_h(mut v, "gd1", theme)
         ui.kit.switch(mut v, "sw_comb", "Combined modules in one menu bar icon", s.cfg.combined_mode, .ToggleCombined, theme)
@@ -100,17 +115,7 @@ priv fn draw_general_settings(s: AppState, theme: ui.tokens.Theme, p: Palette, m
         ui.kit.switch(mut v, "sw_login", "Start at login", s.cfg.launch_at_login, .ToggleLaunchAtLogin, theme)
     }
 
-    setting_card(mut v, "gen_units", "UNITS & POLLING", p.cyan, p) { mut v =>
-        v.row("iv_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-            v.text("iv_l", "Update interval", ls)
-            v.space()
-            chip_btn(mut v, "iv_500", "0.5s", s.cfg.update_ms == 500u64, .SetUpdateMs(500u64), p.blue, p)
-            chip_btn(mut v, "iv_1000", "1s", s.cfg.update_ms == 1000u64, .SetUpdateMs(1000u64), p.blue, p)
-            chip_btn(mut v, "iv_2000", "2s", s.cfg.update_ms == 2000u64, .SetUpdateMs(2000u64), p.blue, p)
-            chip_btn(mut v, "iv_5000", "5s", s.cfg.update_ms == 5000u64, .SetUpdateMs(5000u64), p.blue, p)
-        }
-        ui.kit.divider_h(mut v, "ud1", theme)
+    setting_card(mut v, "gen_units", "UNITS", p.cyan, p) { mut v =>
         v.row("tu_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
             v.text("tu_l", "Temperature unit", ls)
@@ -191,6 +196,20 @@ priv fn draw_module_settings(id: u32, s: AppState, theme: ui.tokens.Theme, p: Pa
         ui.kit.button(mut v, "mh_rst", "Reset", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ResetModule(id))
     }
 
+    setting_card(mut v, "mod_poll", "POLLING", accent, p) { mut v =>
+        ui.kit.switch(mut v, "monitoring", "Monitor ${module_name(id)}", mc.monitoring, .ToggleModuleMonitoring(id), theme)
+        let intervals: [u64; 5] = if id == MOD_BLUETOOTH { [5000u64, 10000u64, 20000u64, 30000u64, 60000u64] } else { [500u64, 1000u64, 2000u64, 5000u64, 10000u64] }
+        v.row("poll_options", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+            v.text("poll_label", "Update interval", ls)
+            v.space()
+            for ms in intervals {
+                let label = if ms == 500u64 { "0.5 s" } else { "${ms / 1000u64} s" }
+                chip_btn(mut v, "poll_${ms}", label, mc.polling_ms == ms, .SetModulePolling(id, ms), accent, p)
+            }
+        }
+    }
+
     setting_card(mut v, "mod_en", "VISIBILITY & WIDGET", accent, p) { mut v =>
         ui.kit.switch(mut v, "m_on", "Show ${module_name(id)} in menu bar", mc.enabled, .ToggleModuleEnabled(id), theme)
         ui.kit.divider_h(mut v, "md1", theme)
@@ -198,20 +217,14 @@ priv fn draw_module_settings(id: u32, s: AppState, theme: ui.tokens.Theme, p: Pa
         v.text("mw_l", "Menu bar widget style", ls)
 
         let choices = module_widgets(id)
-        let n = choices.len()
-        // Layout up to 4 chips per row
-        v.row("mw_r1", ui.Box { gap: 6.0 }) { mut v =>
-            let end1 = if n > 4u64 { 4u64 } else { n }
-            for i in 0..end1 {
-                let wk = choices[i]
-                chip_btn(mut v, "wk_${id}_${wk}", widget_name(wk), mc.widget == wk, .SetModuleWidget(id, wk), accent, p)
-            }
-        }
-        if n > 4u64 {
-            v.row("mw_r2", ui.Box { gap: 6.0 }) { mut v =>
-                for i in 4u64..n {
+        for row in 0..(choices.len() + 3u64) / 4u64 {
+            v.row("widget_row_${row}", ui.Box { gap: 6.0 }) { mut v =>
+                let start = row * 4u64
+                let end = if start + 4u64 < choices.len() { start + 4u64 } else { choices.len() }
+                for i in start..end {
                     let wk = choices[i]
-                    chip_btn(mut v, "wk_${id}_${wk}", widget_name(wk), mc.widget == wk, .SetModuleWidget(id, wk), accent, p)
+                    let label = if id == MOD_SENSORS && wk == W_STACK { "CPU / GPU averages" } else { widget_name(wk) }
+                    chip_btn(mut v, "wk_${id}_${wk}", label, mc.widget == wk, .SetModuleWidget(id, wk), accent, p)
                 }
             }
         }
@@ -220,35 +233,46 @@ priv fn draw_module_settings(id: u32, s: AppState, theme: ui.tokens.Theme, p: Pa
     setting_card(mut v, "mod_opt", "WIDGET OPTIONS", accent, p) { mut v =>
         ui.kit.switch(mut v, "m_lbl", "Show label / value text", mc.show_label, .ToggleModuleLabel(id), theme)
         ui.kit.divider_h(mut v, "od1", theme)
-        ui.kit.switch(mut v, "m_col", "Colorize value by load or threshold", mc.colorize, .ToggleModuleColorize(id), theme)
+        ui.kit.switch(mut v, "m_col", "Show color for load or status", mc.colorize, .ToggleModuleColorize(id), theme)
+        v.row("alignment_options", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let label_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+            v.text("alignment_label", "Text alignment", label_st)
+            v.space()
+            let labels: [str; 4] = ["Auto", "Left", "Center", "Right"]
+            for i in 0..labels.len() {
+                chip_btn(mut v, "alignment_${i}", labels[i], mc.text_alignment == i.to_u32(), .SetWidgetAlignment(id, i.to_u32()), accent, p)
+            }
+        }
         if id != MOD_CLOCK && id != MOD_BLUETOOTH {
             ui.kit.divider_h(mut v, "od2", theme)
             ui.kit.switch(mut v, "m_frm", "Show chart border frame", mc.chart_frame, .ToggleModuleFrame(id), theme)
         }
     }
 
-    if id == MOD_CPU {
-        setting_card(mut v, "cpu_opt", "CPU POPUP OPTIONS", accent, p) { mut v =>
-            ui.kit.switch(mut v, "m_pe", "Show per-core P/E histogram", mc.show_pe_cores, .ToggleCpuPeCores, theme)
-            ui.kit.divider_h(mut v, "cd1", theme)
-            v.row("cp_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-                v.text("cp_l", "Top processes", ls)
+    if id == MOD_CPU || id == MOD_RAM {
+        setting_card(mut v, "proc_opt", "PROCESS LIST", accent, p) { mut v =>
+            if id == MOD_CPU {
+                ui.kit.switch(mut v, "m_pe", "Show per-core P/E histogram in popup", mc.show_pe_cores, .ToggleCpuPeCores, theme)
+                ui.kit.divider_h(mut v, "cd1", theme)
+            }
+            let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+            v.row("proc_limits", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text("proc_label", "Maximum in dashboard and popup", ls)
                 v.space()
-                chip_btn(mut v, "cp_0", "Off", mc.show_processes == 0u32, .SetModuleProcs(0u32, 0u32), accent, p)
-                chip_btn(mut v, "cp_5", "5", mc.show_processes == 5u32, .SetModuleProcs(0u32, 5u32), accent, p)
-                chip_btn(mut v, "cp_10", "10", mc.show_processes == 10u32, .SetModuleProcs(0u32, 10u32), accent, p)
+                v.text("proc_count", if mc.show_processes == 0u32 { "Off" } else { "${mc.show_processes}" }, ls)
+                ui.kit.slider(mut v, "proc_slider", "Maximum processes", mc.show_processes.to_f32(),
+                    ui.kit.SliderSpec { min: 0.0, max: MAX_PROCESSES.to_f32(), step: 1.0, width: 112.0 },
+                    theme, |value| .SetModuleProcs(id, value.to_u32()))
             }
         }
-    } else if id == MOD_RAM {
-        setting_card(mut v, "ram_opt", "MEMORY POPUP OPTIONS", accent, p) { mut v =>
-            v.row("rp_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
-                v.text("rp_l", "Top processes", ls)
-                v.space()
-                chip_btn(mut v, "rp_0", "Off", mc.show_processes == 0u32, .SetModuleProcs(2u32, 0u32), accent, p)
-                chip_btn(mut v, "rp_5", "5", mc.show_processes == 5u32, .SetModuleProcs(2u32, 5u32), accent, p)
-                chip_btn(mut v, "rp_10", "10", mc.show_processes == 10u32, .SetModuleProcs(2u32, 10u32), accent, p)
+    } else if id == MOD_SENSORS {
+        setting_card(mut v, "sen_opt", "TEMPERATURE DISPLAY", accent, p) { mut v =>
+            let ls = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+            v.text("sen_unit", "Temperature unit", ls)
+            v.row("sen_units", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                chip_btn(mut v, "sen_c", "°C", s.cfg.temp_unit == 0u32, .SetTempUnit(0u32), accent, p)
+                chip_btn(mut v, "sen_f", "°F", s.cfg.temp_unit == 1u32, .SetTempUnit(1u32), accent, p)
+                chip_btn(mut v, "sen_k", "K", s.cfg.temp_unit == 2u32, .SetTempUnit(2u32), accent, p)
             }
         }
     } else if id == MOD_NETWORK {
@@ -290,10 +314,9 @@ priv fn draw_module_settings(id: u32, s: AppState, theme: ui.tokens.Theme, p: Pa
 }
 
 pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
-    let dark = effective_dark(s)
     let theme = effective_theme(s)
-    let p = palette(dark)
-    let side_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets { top: 40.0, right: 10.0, bottom: 12.0, left: 10.0 } })
+    let p = appearance_palette(s)
+    let side_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets { top: 54.0, right: 10.0, bottom: 12.0, left: 10.0 } })
     let body_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets { top: 38.0, right: 24.0, bottom: 24.0, left: 24.0 } })
     let brand_st = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
     let sb_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
@@ -318,7 +341,7 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
             v.spacer("sb_sp2", .Fill, .Fixed(2.0))
             for i in 0..MOD_COUNT {
                 let id = i.to_u32()
-                let en = if i < s.cfg.modules.len() { s.cfg.modules[i].enabled } else { false }
+                let en = module_monitoring(s, id)
                 sidebar_item(mut v, "tab_m_${i}", module_name(id), id, s.settings_tab == id, module_color(id, p), en, p)
             }
         }

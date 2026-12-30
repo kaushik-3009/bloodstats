@@ -196,14 +196,217 @@ test "battery temperature is used only as fallback" {
 test "update reducer manages main window and pages" {
     let s = AppState { cfg: default_config() }
     let cmds = ui.Cmds.new<Msg>()
-    assert s.main_open
-    assert s.main_page == TAB_GENERAL
-    update(mut s, .CloseMain, mut cmds)
     assert !s.main_open
+    assert s.main_page == TAB_GENERAL
     update(mut s, .OpenMain, mut cmds)
     assert s.main_open
+    update(mut s, .CloseMain, mut cmds)
+    assert !s.main_open
     update(mut s, .SelectMainPage(MOD_NETWORK), mut cmds)
     assert s.main_page == MOD_NETWORK
     update(mut s, .SelectMainPage(TAB_GENERAL), mut cmds)
     assert s.main_page == TAB_GENERAL
+}
+
+test "legacy process defaults upgrade while explicit limits are preserved" {
+    let cfg = std.json.decode<AppConfig>("{\"version\":1,\"modules\":[{\"show_processes\":5},{},{\"show_processes\":0}]}")?
+    ensure_config_modules(mut cfg)
+    assert cfg.version == 2u32
+    assert cfg.modules[MOD_CPU.to_u64()].show_processes == 12u32
+    assert cfg.modules[MOD_RAM.to_u64()].show_processes == 0u32
+
+    cfg.modules[MOD_CPU.to_u64()].show_processes = 5u32
+    cfg.modules[MOD_RAM.to_u64()].show_processes = 100u32
+    ensure_config_modules(mut cfg)
+    assert cfg.modules[MOD_CPU.to_u64()].show_processes == 5u32
+    assert cfg.modules[MOD_RAM.to_u64()].show_processes == MAX_PROCESSES
+}
+
+test "temperature summary averages core sensors and excludes unrelated readings" {
+    let tel = Telemetry {}
+    tel.sensors.push(SensorItem { group: 1u32, value: 60.0 })
+    tel.sensors.push(SensorItem { group: 1u32, value: 70.0 })
+    tel.sensors.push(SensorItem { group: 2u32, value: 55.0 })
+    tel.sensors.push(SensorItem { group: 3u32, value: 80.0 })
+    tel.sensors.push(SensorItem { group: 4u32, value: 90.0 })
+    tel.sensors.push(SensorItem { value: 95.0 })
+    summarize_core_temperatures(mut tel)
+    assert tel.avg_cpu_c == 65.0
+    assert tel.avg_gpu_c == 55.0
+    assert tel.hottest_core_c == 70.0
+    assert tel.core_sensor_count == 3u32
+
+    tel.sensors.clear()
+    tel.sensors.push(SensorItem { group: 4u32, value: 90.0 })
+    summarize_core_temperatures(mut tel)
+    assert tel.avg_cpu_c == 0.0
+    assert tel.avg_gpu_c == 0.0
+    assert tel.hottest_core_c == 90.0
+    assert tel.core_sensor_count == 1u32
+}
+
+test "process search and app grouping keep matching rows in usage order within an app" {
+    let rows: Vec<ProcItem> = [
+        ProcItem { name: "Renderer", app_name: "Zen Browser" },
+        ProcItem { name: "Background Worker" },
+        ProcItem { name: "Mailer", app_name: "Mail" },
+        ProcItem { name: "Network Helper", app_name: "Zen Browser" },
+    ]
+    let ranked = process_rows(rows, "", 3u32, false)
+    assert ranked == [0u64, 1u64, 2u64]
+    let grouped = process_rows(rows, "", 4u32, true)
+    assert grouped == [2u64, 1u64, 0u64, 3u64]
+    let browser = process_rows(rows, "ZEN", 2u32, false)
+    assert browser == [0u64, 3u64]
+    let helper = process_rows(rows, "helper", 4u32, false)
+    assert helper == [3u64]
+}
+
+test "theme selections are stored independently for light and dark appearance" {
+    let s = AppState { cfg: default_config() }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .SetPalette(false, 2u32), mut cmds)
+    update(mut s, .SetPalette(true, 1u32), mut cmds)
+    update(mut s, .SetAppearance(2u32), mut cmds)
+    assert appearance_palette(s).bg == palette(false, 2u32).bg
+    update(mut s, .SetAppearance(1u32), mut cmds)
+    assert appearance_palette(s).bg == palette(true, 1u32).bg
+    let back = std.json.decode<AppConfig>(std.json.encode<AppConfig>(s.cfg))?
+    assert back.dark_palette == 1u32
+    assert back.light_palette == 2u32
+}
+
+test "GPU popup shows its full memory card and sensor popup scrolls long lists" {
+    let s = AppState { cfg: default_config(), popup_module: MOD_GPU }
+    s.tel.gpu.valid = true
+    s.tel.gpu.mem_used_bytes = 510000000u64
+    s.tel.gpu.mem_alloc_bytes = 2000000000u64
+    s.tel.gpu.freq_mhz = 1000u64
+    s.tel.gpu.temp_c = 52.0
+    let height = popup_height_for(MOD_GPU, s)
+    let scene = ui.Scene.open<Msg>(512u64, POPUP_W, height)
+    let window = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(s, mut window, text, draw_popup)
+    let popup = ui.key("popup_root").child("popup_scroll")
+    let gpu = popup.child("popup_content").child("gpu_memory")
+    let .Some(memory) = scene.rect_of(gpu) else { assert false; return }
+    assert memory.x >= 0.0 && memory.x + memory.w <= POPUP_W
+    assert memory.y >= 0.0 && memory.y + memory.h <= height
+
+    s.popup_module = MOD_SENSORS
+    for i in 0..35u64 {
+        s.tel.sensors.push(SensorItem { name: "Sensor ${i}", value: 44.0 })
+    }
+    let sensors = ui.Scene.open<Msg>(513u64, POPUP_W, height)
+    let _ = sensors.step_with(s, mut window, text, draw_popup)
+    let last_sensor = popup.child("popup_content").child("sen_list").child("sensor_34")
+    assert sensors.slab.v.decl.find(last_sensor) is .Some(_)
+    let .Some(range) = sensors.scroll_range_of(popup) else { assert false; return }
+    assert range.most > 0.0
+}
+
+test "per-module polling migrates the legacy interval and saves independent choices" {
+    let cfg = std.json.decode<AppConfig>("{\"update_ms\":2000,\"modules\":[{}]}")?
+    ensure_config_modules(mut cfg)
+    assert cfg.modules[MOD_CPU.to_u64()].polling_ms == 2000u64
+    assert cfg.modules[MOD_RAM.to_u64()].polling_ms == 2000u64
+    assert cfg.modules[MOD_BLUETOOTH.to_u64()].polling_ms == 20000u64
+    let s = AppState { cfg }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .SetModulePolling(MOD_CPU, 500u64), mut cmds)
+    update(mut s, .SetModulePolling(MOD_BLUETOOTH, 1000u64), mut cmds)
+    let saved = std.json.decode<AppConfig>(std.json.encode<AppConfig>(s.cfg))?
+    assert saved.modules[MOD_CPU.to_u64()].polling_ms == 500u64
+    assert saved.modules[MOD_RAM.to_u64()].polling_ms == 2000u64
+    assert saved.modules[MOD_BLUETOOTH.to_u64()].polling_ms == 5000u64
+}
+
+test "settings can be raised again and quit actions require the exact process identity" {
+    let s = AppState { cfg: default_config(), settings_open: true, popup_open: true }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .OpenSettings(MOD_RAM), mut cmds)
+    assert s.pending_settings_focus
+    assert !s.popup_open
+    s.tel.top_ram.push(ProcItem { pid: 42i32, started_at: 99u64, name: "Test app" })
+    update(mut s, .QuitProcess(MOD_RAM, 42i32, 98u64), mut cmds)
+    assert s.pending_action is .None
+    update(mut s, .QuitProcess(MOD_RAM, 42i32, 99u64), mut cmds)
+    assert s.pending_action is .QuitProcess
+}
+
+test "Memory swap widgets show used swap and color by system pressure" {
+    let s = AppState { cfg: default_config() }
+    s.tel.ram.valid = true
+    s.tel.ram.used_bytes = 4000000000u64
+    s.tel.ram.swap_used_bytes = 2000000000u64
+    s.tel.ram.swap_total_bytes = 9000000000u64
+    let w = CWidgetRender { widget_kind: W_SWAP, colorize: 1u32 }
+    memory_widget(s, mut w)
+    assert cbytes_to_str(w.label) == "Swap"
+    assert cbytes_to_str(w.line1) == "2.0 GB"
+    assert cbytes_to_str(w.line2) == ""
+    let normal = w.accent_rgba
+
+    s.tel.ram.pressure_level = 1u32
+    w.widget_kind = W_MEMORY_SWAP
+    memory_widget(s, mut w)
+    assert cbytes_to_str(w.line1) == "RAM 4.0 GB"
+    assert cbytes_to_str(w.line2) == "Swap 2.0 GB"
+    assert w.accent_rgba != normal
+    let warning = w.accent_rgba
+
+    s.tel.ram.pressure_level = 2u32
+    memory_widget(s, mut w)
+    assert w.accent_rgba != warning
+    w.colorize = 0u32
+    w.accent_rgba = 0xDEADBEEFu32
+    memory_widget(s, mut w)
+    assert w.accent_rgba == 0xDEADBEEFu32
+}
+
+test "compact RAM and swap widget shows just percentage and used swap" {
+    let s = AppState { cfg: default_config() }
+    s.tel.ram.valid = true
+    s.tel.ram.used_pct = 83.0
+    s.tel.ram.swap_used_bytes = 4000000000u64
+    let widget = CWidgetRender { widget_kind: W_RAM_SWAP_MINI }
+    memory_widget(s, mut widget)
+    assert cbytes_to_str(widget.label) == ""
+    assert cbytes_to_str(widget.line1) == "83%"
+    assert cbytes_to_str(widget.line2) == "4.0 GB"
+
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .SetWidgetAlignment(MOD_RAM, 3u32), mut cmds)
+    let saved = std.json.decode<AppConfig>(std.json.encode<AppConfig>(s.cfg))?
+    assert saved.modules[MOD_RAM.to_u64()].text_alignment == 3u32
+    assert saved.modules[MOD_CPU.to_u64()].text_alignment == 0u32
+}
+
+test "a quit row disappears from both lists while cached samples catch up" {
+    let s = AppState { cfg: default_config() }
+    let pr = ProcItem { pid: 42i32, started_at: 99u64 }
+    hide_quit_process(mut s, pr)
+    assert !process_visible(s, pr)
+    assert process_visible(s, ProcItem { pid: 42i32, started_at: 100u64 })
+    s.poll_tick = 25u64
+    assert process_visible(s, pr)
+}
+
+test "monitoring and menu bar visibility are independent module preferences" {
+    let s = AppState { cfg: default_config(), main_open: true, main_page: MOD_RAM }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ToggleModuleEnabled(MOD_RAM), mut cmds)
+    assert module_monitoring(s, MOD_RAM)
+    assert process_lists_visible(s)
+    s.tel.ram.valid = true
+    update(mut s, .ToggleModuleMonitoring(MOD_RAM), mut cmds)
+    assert !module_monitoring(s, MOD_RAM)
+    assert !process_lists_visible(s)
+    assert !s.tel.ram.valid
+    let saved = std.json.decode<AppConfig>(std.json.encode<AppConfig>(s.cfg))?
+    assert !saved.modules[MOD_RAM.to_u64()].monitoring
+    update(mut s, .ToggleModuleMonitoring(MOD_RAM), mut cmds)
+    assert module_monitoring(s, MOD_RAM)
+    assert !s.cfg.modules[MOD_RAM.to_u64()].enabled
 }

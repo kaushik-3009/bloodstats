@@ -12,6 +12,10 @@ pub const MOD_FANS: u32 = 7u32
 pub const MOD_BLUETOOTH: u32 = 8u32
 pub const MOD_CLOCK: u32 = 9u32
 pub const MOD_COMBINED: u32 = 10u32
+pub const MAX_PROCESSES: u32 = 25u32
+pub const DEFAULT_PROCESSES: u32 = 12u32
+pub const MAX_SENSORS: u32 = 128u32
+
 pub const MOD_COUNT: u64 = 10u64
 
 pub const W_MINI: u32 = 0u32
@@ -25,6 +29,9 @@ pub const W_BATTERY: u32 = 7u32
 pub const W_STACK: u32 = 8u32
 pub const W_STATE: u32 = 9u32
 pub const W_CLOCK: u32 = 10u32
+pub const W_SWAP: u32 = 11u32
+pub const W_MEMORY_SWAP: u32 = 12u32
+pub const W_RAM_SWAP_MINI: u32 = 13u32
 
 // Alert kinds, fired bitmask bits, and preset thresholds
 pub const ALERT_KIND_CPU: u32 = 0u32
@@ -160,6 +167,9 @@ pub fn widget_name(kind: u32) -> str {
         8u32 => "Stack"
         9u32 => "State"
         10u32 => "Clock"
+        11u32 => "Swap only"
+        12u32 => "Used / Swap"
+        13u32 => "RAM % / Swap"
         _ => "Mini"
     }
 }
@@ -168,7 +178,7 @@ pub fn module_widgets(id: u32) -> Vec<u32> {
     match id {
         0u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STACK, W_STATE]
         1u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STATE]
-        2u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STACK, W_STATE]
+        2u32 => [W_MINI, W_LINE_CHART, W_BAR_CHART, W_PIE_CHART, W_TACHOMETER, W_LABEL, W_STACK, W_STATE, W_SWAP, W_MEMORY_SWAP, W_RAM_SWAP_MINI]
         3u32 => [W_MINI, W_BAR_CHART, W_PIE_CHART, W_SPEED, W_LINE_CHART, W_LABEL, W_STATE]
         4u32 => [W_SPEED, W_LINE_CHART, W_LABEL, W_STATE]
         5u32 => [W_BATTERY, W_MINI, W_PIE_CHART, W_BAR_CHART, W_LABEL, W_STATE]
@@ -224,18 +234,23 @@ pub fn module_secondary_rgba(id: u32) -> u32 {
 
 @derive(std.Json, Eq)
 pub struct ModuleConfig {
+    pub monitoring: bool = true
+    pub text_alignment: u32 = 0u32
+    pub polling_ms: u64 = 0u64
     pub enabled: bool = true
     pub widget: u32 = W_MINI
     pub show_label: bool = true
     pub colorize: bool = false
     pub chart_frame: bool = true
-    pub show_processes: u32 = 5u32
+    pub show_processes: u32 = DEFAULT_PROCESSES
     pub show_pe_cores: bool = true
 }
 
 @derive(std.Json, Eq)
 pub struct AppConfig {
-    pub version: u32 = 1u32
+    pub version: u32 = 2u32
+    pub dark_palette: u32 = 0u32
+    pub light_palette: u32 = 0u32
     pub appearance: u32 = 0u32 // 0 = System, 1 = Dark, 2 = Light
     pub combined_mode: bool = false
     pub paused: bool = false
@@ -261,10 +276,10 @@ pub struct AppConfig {
 }
 
 pub fn default_module_config(id: u32) -> ModuleConfig {
-    match id {
-        0u32 => ModuleConfig { enabled: true, widget: W_LINE_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 5u32, show_pe_cores: true }
+    let cfg = match id {
+        0u32 => ModuleConfig { enabled: true, widget: W_LINE_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: DEFAULT_PROCESSES, show_pe_cores: true }
         1u32 => ModuleConfig { enabled: true, widget: W_MINI, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
-        2u32 => ModuleConfig { enabled: true, widget: W_BAR_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 5u32, show_pe_cores: false }
+        2u32 => ModuleConfig { enabled: true, widget: W_BAR_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: DEFAULT_PROCESSES, show_pe_cores: false }
         3u32 => ModuleConfig { enabled: true, widget: W_PIE_CHART, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
         4u32 => ModuleConfig { enabled: true, widget: W_SPEED, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
         5u32 => ModuleConfig { enabled: true, widget: W_BATTERY, show_label: true, colorize: false, chart_frame: true, show_processes: 0u32, show_pe_cores: false }
@@ -274,6 +289,13 @@ pub fn default_module_config(id: u32) -> ModuleConfig {
         9u32 => ModuleConfig { enabled: false, widget: W_CLOCK, show_label: false, colorize: false, chart_frame: false, show_processes: 0u32, show_pe_cores: false }
         _ => ModuleConfig {}
     }
+    cfg.polling_ms = if id == MOD_BLUETOOTH { 20000u64 } else { 1000u64 }
+    cfg
+}
+
+pub fn clamp_polling_ms(id: u32, ms: u64) -> u64 {
+    let minimum = if id == MOD_BLUETOOTH { 5000u64 } else { 500u64 }
+    if ms < minimum { minimum } else if ms > 60000u64 { 60000u64 } else { ms }
 }
 
 pub fn default_config() -> AppConfig {
@@ -296,10 +318,28 @@ pub fn clamp_alert_threshold(kind: u32, val: u64) -> u64 {
 pub fn ensure_config_modules(mut cfg: AppConfig) {
     while cfg.modules.len() < MOD_COUNT {
         let id = cfg.modules.len().to_u32()
-        cfg.modules.push(default_module_config(id))
+        let module_cfg = default_module_config(id)
+        module_cfg.polling_ms = 0u64
+        cfg.modules.push(move module_cfg)
     }
+    for id in [MOD_CPU, MOD_RAM] {
+        let i = id.to_u64()
+        if cfg.version < 2u32 && cfg.modules[i].show_processes == 5u32 {
+            cfg.modules[i].show_processes = DEFAULT_PROCESSES
+        }
+        if cfg.modules[i].show_processes > MAX_PROCESSES {
+            cfg.modules[i].show_processes = MAX_PROCESSES
+        }
+    }
+    if cfg.version < 2u32 { cfg.version = 2u32 }
     if cfg.update_ms < 500u64 { cfg.update_ms = 500u64 }
     if cfg.update_ms > 5000u64 { cfg.update_ms = 5000u64 }
+    for i in 0..MOD_COUNT {
+        let configured = cfg.modules[i].polling_ms
+        cfg.modules[i].polling_ms = if configured == 0u64 {
+            if i == MOD_BLUETOOTH.to_u64() { 20000u64 } else { cfg.update_ms }
+        } else { clamp_polling_ms(i.to_u32(), configured) }
+    }
     cfg.alert_cpu_pct = clamp_alert_threshold(ALERT_KIND_CPU, cfg.alert_cpu_pct)
     cfg.alert_ram_pct = clamp_alert_threshold(ALERT_KIND_RAM, cfg.alert_ram_pct)
     cfg.alert_temp_c = clamp_alert_threshold(ALERT_KIND_TEMP, cfg.alert_temp_c)
@@ -456,6 +496,7 @@ pub struct BatteryData {
 pub struct SensorItem {
     pub name: str = ""
     pub kind: u32 = 0u32 // 0 temp, 1 power, 2 voltage, 3 current
+    pub group: u32 = 0u32
     pub value: f64 = 0.0
 }
 
@@ -478,8 +519,17 @@ pub struct BtItem {
     pub case_pct: i32 = -1i32
 }
 
+pub struct HiddenProcess {
+    pub pid: i32
+    pub started_at: u64
+    pub until_tick: u64
+}
+
 pub struct ProcItem {
     pub pid: i32 = 0i32
+    pub started_at: u64 = 0u64
+    pub app_name: str = ""
+    pub app_path: str = ""
     pub name: str = ""
     pub cpu_pct: f64 = 0.0
     pub mem_bytes: u64 = 0u64
@@ -506,6 +556,10 @@ pub struct Telemetry {
     pub bat: BatteryData = BatteryData {}
     pub sensors: Vec<SensorItem> = []
     pub sensor_hist: History60 = History60 {}
+    pub core_sensor_count: u32 = 0u32
+    pub hottest_core_c: f64 = 0.0
+    pub avg_cpu_c: f64 = 0.0
+    pub avg_gpu_c: f64 = 0.0
     pub fans: Vec<FanItem> = []
     pub fan_hist: History60 = History60 {}
     pub bt: Vec<BtItem> = []
@@ -532,12 +586,13 @@ pub enum PendingAction {
     NetworkSettings
     RefreshIp
     RefreshBt
+    RefreshTelemetry
     ApplyAppearance
     ApplyLoginItem
     TestNotification
+    QuitProcess
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     Noop
     HostWake
@@ -554,18 +609,24 @@ pub enum Msg {
     ToggleCombined
     RefreshNow
     ToggleModuleEnabled(u32)
+    ToggleModuleMonitoring(u32)
     SetModuleWidget(u32, u32)
+    SetWidgetAlignment(u32, u32)
     ToggleModuleLabel(u32)
     ToggleModuleColorize(u32)
     ToggleModuleFrame(u32)
     ToggleCpuPeCores
     SetModuleProcs(u32, u32)
+    EditProcessFilter(u32, ui.FieldChange)
+    ToggleProcessGrouping(u32)
+    QuitProcess(u32, i32, u64)
     ResetModule(u32)
     SetAppearance(u32)
+    SetPalette(bool, u32)
     SetTempUnit(u32)
     SetNetBits(bool)
     SetBase1024(bool)
-    SetUpdateMs(u64)
+    SetModulePolling(u32, u64)
     TogglePublicIp
     ToggleClock24h
     ToggleClockSeconds
@@ -592,22 +653,34 @@ pub struct AppState {
     pub config_dir: str = ""
     pub wake_fd: i32 = -1i32
     pub system_dark: bool = true
-    pub main_open: bool = true
+    pub main_open: bool = false
     pub main_page: u32 = TAB_GENERAL
     pub popup_open: bool = false
     pub popup_module: u32 = MOD_CPU
     pub popup_x: f32 = 900.0
     pub popup_y: f32 = 420.0
     pub popup_h: f32 = 460.0
+    pub popup_requested_height: f32 = 0.0
     pub settings_open: bool = false
     pub settings_tab: u32 = TAB_GENERAL
     pub login_item_ok: bool = true
     pub pending_host_poll: bool = false
+    pub pending_settings_focus: bool = false
+    pub pending_poll: bool = false
     pub pending_sample: bool = false
     pub pending_widgets: bool = false
     pub pending_anchor: bool = false
     pub pending_save: bool = false
     pub pending_action: PendingAction = .None
+    pub selected_process: ProcItem = ProcItem {}
+    pub cpu_filter: ui.TextField = ui.TextField {}
+    pub ram_filter: ui.TextField = ui.TextField {}
+    pub cpu_grouped: bool = false
+    pub ram_grouped: bool = false
+    pub process_module: u32 = MOD_CPU
+    pub process_feedback: str = ""
+    pub quit_hidden: Vec<HiddenProcess> = []
+    pub poll_tick: u64 = 0u64
     pub quit_now: bool = false
     pub alert_cpu_active: bool = false
     pub alert_ram_active: bool = false
@@ -627,15 +700,38 @@ pub fn effective_theme(s: AppState) -> ui.tokens.Theme {
     if effective_dark(s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
 }
 
+pub fn module_monitoring(s: AppState, id: u32) -> bool {
+    let i = id.to_u64()
+    i < s.cfg.modules.len() && s.cfg.modules[i].monitoring
+}
+
+pub fn process_limit(s: AppState, id: u32) -> u32 {
+    if !module_monitoring(s, id) { return 0u32 }
+    if id.to_u64() < s.cfg.modules.len() { s.cfg.modules[id.to_u64()].show_processes } else { DEFAULT_PROCESSES }
+}
+
+priv fn process_popup_extra(s: AppState, id: u32) -> f32 {
+    let limit = process_limit(s, id)
+    if limit == 0u32 { 0.0 } else { 62.0 + limit.to_f32() * 21.0 }
+}
+
+pub fn process_lists_visible(s: AppState) -> bool {
+    let popup = s.popup_open && (s.popup_module == MOD_CPU || s.popup_module == MOD_RAM) &&
+        process_limit(s, s.popup_module) != 0u32
+    let dashboard = s.main_open && (s.main_page == MOD_CPU || s.main_page == MOD_RAM) &&
+        process_limit(s, s.main_page) != 0u32
+    popup || dashboard
+}
+
 pub fn popup_height_for(id: u32, s: AppState) -> f32 {
     let h = match id {
         0u32 => {
-            let extra = if s.cfg.modules.len() > 0u64 && s.cfg.modules[0u64].show_processes > 0u32 { 138.0 } else { 0.0 }
+            let extra = process_popup_extra(s, MOD_CPU)
             352.0 + extra
         }
-        1u32 => 372.0
+        1u32 => 460.0
         2u32 => {
-            let extra = if s.cfg.modules.len() > 2u64 && s.cfg.modules[2u64].show_processes > 0u32 { 138.0 } else { 0.0 }
+            let extra = process_popup_extra(s, MOD_RAM)
             344.0 + extra
         }
         3u32 => {
@@ -650,9 +746,7 @@ pub fn popup_height_for(id: u32, s: AppState) -> f32 {
         }
         5u32 => 368.0
         6u32 => {
-            let n = s.tel.sensors.len()
-            let r = if n > 10u64 { 10u64 } else { if n == 0u64 { 2u64 } else { n } }
-            208.0 + r.to_f32() * 26.0
+            242.0 + s.tel.sensors.len().to_f32() * 18.0
         }
         7u32 => {
             let n = s.tel.fans.len()

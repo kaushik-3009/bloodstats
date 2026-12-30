@@ -12,7 +12,7 @@ Built in **Blood `v0.0.26`** with a Metal dashboard and an Objective-C bridge fo
 [![Made with Blood](https://img.shields.io/badge/made%20with-Blood%20v0.0.26-9b1b30?style=flat-square)](https://github.com/anomalyco/blood)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4a90d9?style=flat-square)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/kaushik-3009/bloodstats?style=flat-square&color=1f883d&label=release)](https://github.com/kaushik-3009/bloodstats/releases/latest)
-[![App size](https://img.shields.io/badge/app%20size-2.9%20MB-555?style=flat-square)](#benchmarks)
+[![App size](https://img.shields.io/badge/app%20size-3.0%20MiB-555?style=flat-square)](#benchmarks)
 
 [**Download for macOS**](https://github.com/kaushik-3009/bloodstats/releases/latest/download/BloodStats.dmg) · [**Website**](website/) · [**Benchmarks**](#benchmarks) · [**Build from source**](#build-from-source)
 
@@ -30,31 +30,29 @@ Built in **Blood `v0.0.26`** with a Metal dashboard and an Objective-C bridge fo
 
 - **10 live modules** — CPU, GPU, Memory, Disk, Network, Battery, Sensors, Fans, Bluetooth and Clock.
 - **Menu bar widgets** — pick from mini, line, bar, pie, tachometer, label, stack, state and speed styles per module. Native `⌘`-drag reorder works.
-- **Metal dashboard** — a full sidebar dashboard with Overview and one detail page per module. Closing it hides the app from the Dock; clicking the Dock icon brings it back.
+- **Metal dashboard** — a full sidebar dashboard with Overview and one detail page per module. Right-click a menu bar widget and choose **Open Dashboard**. BloodStats starts in the menu bar and stays there when you close the dashboard.
 - **Combined Modules mode** — collapse all enabled modules into one menu bar item with an interactive overview popup.
+- **Top processes** — CPU and Memory show up to 12 processes by default, with app icons, search, sorting by app or usage, and a Quit control in both the dashboard and menu bar popups. Set each limit in Settings.
+- **Themes** — choose Blood, Ocean, Forest, Graphite, or System independently for light and dark appearance in General settings.
+- **Per-module polling** — set each module’s update interval and turn its monitoring on or off independently of menu bar visibility.
+- **Sensors** — see CPU, GPU, and battery temperature summaries alongside all reported readings, grouped by type. Choose **CPU / GPU averages** in Sensors settings to see both averages stacked in the menu bar.
 - **Scrollable popups** — every menu bar popup has a fixed header and a scrollable body, so long lists stay reachable on small screens.
 - **Private by default** — no accounts, no analytics, no tracking. Optional public IP lookup is off until you enable it.
 - **Native settings and alerts** — Launch at Login, configurable widgets, and optional notifications for high CPU, high memory, high temperature and low battery.
 
 ## Benchmarks
 
-Measured on the same Apple Silicon Mac against the installed **Stats** app (run on 30 Dec 2026). Numbers are real averages from repeated `top -l`, `ps` and `du -sh` samples.
+Measured for 45 seconds on an 8 GiB Apple Silicon MacBook Air (Mac14,2) on 30 Dec 2026. BloodStats 0.1.0 and Stats 3.1.6 ran side by side in menu bar mode with their existing settings. Runtime figures cover main app processes. The installed apps had different active modules and polling intervals.
 
-| Metric | BloodStats | Stats | Result |
-| :--- | ---: | ---: | :--- |
-| App bundle size | **2.9 MB** | 19 MB | **~6.5× smaller** |
-| Disk image (DMG) | **2.2 MB** | — | Easy download |
-| Memory, dashboard open (`top` MEM) | **~101 MB** | ~298 MB | **~3× less memory** |
-| Memory, menu bar idle (`top` MEM) | ~105 MB | ~41 MB | Stats is lower when both windows are hidden |
-| CPU, menu bar idle (`top` CPU) | ~6.0% | ~0.4% | Stats is lower today; CPU use is our next optimization target |
-| Threads | 7–8 | 9–11 | Fewer threads |
+| Metric | BloodStats | Stats |
+| :--- | ---: | ---: |
+| Installed app bundle | 3.0 MiB | 21.8 MiB |
+| Average CPU (one logical core = 100%) | 0.136% | 0.016% |
+| Average physical memory footprint | 91.3 MiB | 36.1 MiB |
+| Average resident memory | 51.9 MiB | 21.8 MiB |
+| Average threads | 6.4 | 7.5 |
 
-**For a short post:**
-
-> **BloodStats — a tiny native macOS menu bar monitor**
-> **2.9 MB** app · **~3× less memory** than Stats with the dashboard open
-> **10 modules** · Metal dashboard · menu bar widgets · private by default
-> Built from scratch in Blood. Free and open source (MIT).
+CPU comes from the change in cumulative user and system CPU time divided by elapsed time. Memory and thread counts are averages of 46 samples from macOS process accounting. Bundle sizes are allocated disk usage from `du -sk`.
 
 ## Modules
 

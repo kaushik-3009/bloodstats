@@ -23,7 +23,7 @@ pub struct Palette {
 /// BloodStats palette: deep oxblood surfaces with crimson, rose, mulberry and
 /// amber accents. Field names (blue/purple/cyan/...) are stable roles: `blue` is
 /// the primary blood-red accent, `cyan` is the cool steel contrast accent.
-pub fn palette(dark: bool) -> Palette {
+priv fn crimson_palette(dark: bool) -> Palette {
     if dark {
         Palette {
             bg: ui.Color.from_rgb(0x15070Bu32, 0.98)
@@ -63,6 +63,46 @@ pub fn palette(dark: bool) -> Palette {
             pink: ui.Color.from_rgb(0xE0416Au32, 1.0)
         }
     }
+}
+
+pub const CARD_RADIUS: f32 = 12.0
+pub const CONTROL_RADIUS: f32 = 8.0
+pub const POPUP_RADIUS: f32 = 16.0
+
+pub const PALETTE_NAMES: [str; 5] = ["Blood", "Ocean", "Forest", "Graphite", "System"]
+
+pub fn appearance_palette(s: AppState) -> Palette {
+    let dark = effective_dark(s)
+    let choice = if dark { s.cfg.dark_palette } else { s.cfg.light_palette }
+    palette(dark, choice)
+}
+
+pub fn palette(dark: bool, choice: u32) -> Palette {
+    if choice == 0u32 || choice >= PALETTE_NAMES.len().to_u32() { return crimson_palette(dark) }
+    let (base, accent, ink) = match choice {
+        1u32 => if dark { (0x0C1726u32, 0x60A5FAu32, 0xEAF3FFu32) } else { (0xF0F6FEu32, 0x2364BCu32, 0x142E51u32) }
+        2u32 => if dark { (0x101D17u32, 0x63C99Au32, 0xEBFAF2u32) } else { (0xEFF7F1u32, 0x287150u32, 0x19392Au32) }
+        4u32 => if dark { (0x242426u32, 0x69A9FFu32, 0xF5F5F7u32) } else { (0xF6F6F8u32, 0x0064CFu32, 0x1D1D1Fu32) }
+        _ => if dark { (0x17181Du32, 0xA9A9EEu32, 0xF4F3FAu32) } else { (0xF5F4F8u32, 0x645593u32, 0x2C2540u32) }
+    }
+    let p = crimson_palette(dark)
+    let background = ui.Color.from_rgb(base, 0.99)
+    let foreground = ui.Color.from_rgb(ink, 1.0)
+    let color = ui.Color.from_rgb(accent, 1.0)
+    p.bg = background
+    p.surface = if dark { ui.Color.mix_srgb(background, foreground, 0.055) } else { ui.Color.from_rgb(0xFFFFFFu32, 1.0) }
+    p.surface_alt = ui.Color.mix_srgb(background, color, 0.12)
+    p.border = ui.Color.with_alpha(color, 0.24)
+    p.text = foreground
+    p.muted = ui.Color.mix_srgb(foreground, background, 0.25)
+    p.faint = ui.Color.mix_srgb(foreground, background, 0.37)
+    p.track = ui.Color.mix_srgb(background, foreground, 0.17)
+    p.grid = ui.Color.with_alpha(foreground, 0.19)
+    p.blue = color
+    p.purple = ui.Color.from_rgb(if dark { 0xBF9AF4u32 } else { 0x7948A8u32 }, 1.0)
+    p.green = ui.Color.from_rgb(if dark { 0x87D386u32 } else { 0x377A38u32 }, 1.0)
+    p.pink = ui.Color.from_rgb(if dark { 0xF58FB4u32 } else { 0xA63D65u32 }, 1.0)
+    p
 }
 
 pub fn module_color(id: u32, p: Palette) -> ui.Color {
@@ -180,6 +220,11 @@ pub fn draw_blood_drop(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color
 const PI_F32: f32 = 3.14159265
 const TAU_F32: f32 = 6.28318530
 
+priv fn history_x(w: f32, count: u64, index: u64) -> f32 {
+    let offset = (HIST_CAP - count + index).to_f32()
+    1.0 + (w - 2.0) * offset / (HIST_CAP - 1u64).to_f32()
+}
+
 /// Draws subtle horizontal gridlines and a filled area+line chart (up to 60 samples).
 /// Note: canvasCtx allows 128 triangles and 256 strokes per canvas, so we downsample to <= 32
 /// segments cleanly (64 fill tris + 32 stroke lines = well inside budget!).
@@ -205,7 +250,12 @@ pub fn paint_area_chart(
     }
 
     let n = hist.len
-    if n < 2u64 { return }
+    if n == 0u64 { return }
+    if n == 1u64 {
+        let y = base_y - clamp_f32(hist.at(0u64) / scale, 0.0, 1.0) * plot_h
+        c.line(ui.canvas.Pt.new(w - 7.0, y), ui.canvas.Pt.new(w - 2.0, y), ui.canvas.StrokeStyle { width: 2.0, ink: color })
+        return
+    }
     let segs: u64 = if n > 30u64 { 30u64 } else { n }
     let fill_top = ui.Color.with_alpha(color, 0.28)
     let fill_bot = ui.Color.with_alpha(color, 0.03)
@@ -216,7 +266,7 @@ pub fn paint_area_chart(
     for i in 0..segs {
         let src_idx = if segs == n { i } else { (i * (n - 1u64)) / (segs - 1u64) }
         let v = clamp_f32(hist.at(src_idx) / scale, 0.0, 1.0)
-        let px = w * (i.to_f32() / (segs - 1u64).to_f32())
+        let px = history_x(w, n, src_idx)
         let py = base_y - v * plot_h
         if i > 0u64 {
             let bl = ui.canvas.Pt.new(prev_x, base_y)
@@ -259,7 +309,7 @@ pub fn paint_dual_chart(
     for i in 0..segs {
         let src_idx = if segs == n { i } else { (i * (n - 1u64)) / (segs - 1u64) }
         let v = clamp_f32(h2.at(src_idx) / scale, 0.0, 1.0)
-        let px = w * (i.to_f32() / (segs - 1u64).to_f32())
+        let px = history_x(w, n, src_idx)
         let py = base_y - v * plot_h
         if i > 0u64 {
             c.line(ui.canvas.Pt.new(px_prev, py_prev), ui.canvas.Pt.new(px, py), st2)
@@ -344,52 +394,39 @@ pub fn draw_pct_bar(mut v: ui.View<Msg>, key: str, w: f32, h: f32, pct: f32, col
     }
 }
 
-/// Multi-segment memory breakdown bar (App / Wired / Compressed / Cached).
-pub fn draw_memory_bar(
-    mut v: ui.View<Msg>,
-    key: str,
-    w: f32,
-    h: f32,
-    total: u64,
-    app_b: u64,
-    wired_b: u64,
-    comp_b: u64,
-    cached_b: u64,
-    p: Palette,
-) {
-    let t = if total == 0u64 { 1.0 } else { total.to_f32() }
-    let w_app = clamp_f32(app_b.to_f32() / t, 0.0, 1.0) * w
-    let w_wire = clamp_f32(wired_b.to_f32() / t, 0.0, 1.0) * w
-    let w_comp = clamp_f32(comp_b.to_f32() / t, 0.0, 1.0) * w
-    let w_cache = clamp_f32(cached_b.to_f32() / t, 0.0, 1.0) * w
+pub fn chart_key(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, p: Palette) {
+    let swatch = v.style(ui.Style { bg: .Some(color), radius: 2.0 })
+    let text = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.0, ui.FACE_REGULAR) })
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.rect("${key}_swatch", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: swatch })
+        v.text("${key}_label", label, text)
+    }
+}
 
+/// Unassigned capacity after the breakdown's reported categories.
+pub fn memory_remainder(ram: RamData) -> u64 {
+    let bytes = ram.app_bytes + ram.wired_bytes + ram.compressed_bytes + ram.cached_bytes
+    if bytes < ram.total_bytes { ram.total_bytes - bytes } else { 0u64 }
+}
+
+pub fn draw_memory_bar(
+    mut v: ui.View<Msg>, key: str, w: f32, h: f32,
+    total: u64, app_b: u64, wired_b: u64, comp_b: u64, cached_b: u64, p: Palette,
+) {
+    let scale = if total == 0u64 { 0.0 } else { w / total.to_f32() }
+    let values = [app_b, wired_b, comp_b, cached_b]
+    let colors = [p.blue, p.amber, p.purple, p.green]
     v.canvas_static(key, ui.Size { w, h }) { mut c =>
-        // Track
         c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w, 0.0), ui.canvas.Pt.new(w, h), p.track, 0u32)
         c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w, h), ui.canvas.Pt.new(0.0, h), p.track, 0u32)
-
-        let x: f32 = 0.0
-        if w_app > 0.5 {
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + w_app, 0.0), ui.canvas.Pt.new(x + w_app, h), p.blue, 0u32)
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + w_app, h), ui.canvas.Pt.new(x, h), p.blue, 0u32)
-            x += w_app
-        }
-        if w_wire > 0.5 {
-            let x2 = if x + w_wire > w { w } else { x + w_wire }
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.amber, 0u32)
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.amber, 0u32)
-            x = x2
-        }
-        if w_comp > 0.5 {
-            let x2 = if x + w_comp > w { w } else { x + w_comp }
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.purple, 0u32)
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.purple, 0u32)
-            x = x2
-        }
-        if w_cache > 0.5 {
-            let x2 = if x + w_cache > w { w } else { x + w_cache }
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, h), p.green, 0u32)
-            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x2, h), ui.canvas.Pt.new(x, h), p.green, 0u32)
+        let x = 0.0
+        for i in 0..values.len() {
+            let end = clamp_f32(x + values[i].to_f32() * scale, x, w)
+            if end > x {
+                c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(end, 0.0), ui.canvas.Pt.new(end, h), colors[i], 0u32)
+                c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(end, h), ui.canvas.Pt.new(x, h), colors[i], 0u32)
+            }
+            x = end
         }
     }
 }
@@ -423,6 +460,26 @@ pub fn draw_core_bars(
             let col = if i < core_kind.len() && core_kind[i] == 1u8 { p.blue } else { p.pink }
             c.tri_solid(ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + bw, y0), ui.canvas.Pt.new(x + bw, h), col, 0u32)
             c.tri_solid(ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + bw, h), ui.canvas.Pt.new(x, h), col, 0u32)
+        }
+    }
+}
+
+/// Show the macOS pressure tier on a dial, with an explicit status label.
+pub fn ram_pressure_gauge(mut v: ui.View<Msg>, key: str, ram: RamData, p: Palette) {
+    let (position, color): (f32, ui.Color) = match ram.pressure_level {
+        1u32 => (50.0, p.amber)
+        2u32 => (89.0, p.red)
+        _ => (17.0, p.green)
+    }
+    let caption = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.0, ui.FACE_MEDIUM) })
+    let status = v.style(ui.Style { color: .Some(if ram.valid { color } else { p.muted }), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.canvas_static("dial", ui.Size { w: 48.0, h: 32.0 }) { mut c =>
+            paint_tachometer(mut c, 48.0, 32.0, if ram.valid { position } else { 0.0 }, color, p.track)
+        }
+        v.col("labels", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+            v.text("caption", "Memory pressure", caption)
+            v.text("status", if ram.valid { pressure_level_label(ram.pressure_level) } else { "Unavailable" }, status)
         }
     }
 }

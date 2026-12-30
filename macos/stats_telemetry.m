@@ -27,7 +27,9 @@
 #import <sys/time.h>
 #import <sys/ucred.h>
 
+#include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -141,7 +143,6 @@ static pthread_mutex_t g_bt_mu = PTHREAD_MUTEX_INITIALIZER;
 static BStatsBtEntry g_bt_entries[BSTATS_MAX_BT];
 static uint32_t g_bt_count = 0;
 static bool g_bt_fetching = false;
-static double g_bt_last_t = 0.0;
 
 // Process CPU delta cache
 typedef struct ProcPrev {
@@ -163,11 +164,13 @@ static BStatsBatterySample g_bat_last;
 static double g_bat_last_t = 0.0;
 
 // Worker-thread caches for slow-moving IOKit/IOHID data (sensors change slowly).
-static BStatsSensorEntry g_sensor_cache[BSTATS_MAX_SENSORS];
-static uint32_t g_sensor_cache_count = 0;
-static double g_sensor_cache_t = 0.0;
 static double g_vol_cache_t = 0.0;
 static double g_procs_cache_t = 0.0;
+static atomic_bool g_proc_lists_visible = false;
+static atomic_uint g_polling_ms[BSTATS_MOD_COUNT];
+static dispatch_semaphore_t g_sampler_wake;
+static atomic_bool g_proc_refresh = false;
+static atomic_uint g_changed_modules;
 static double g_wifi_cache_t = 0.0;
 static BStatsNetSample g_wifi_cache;
 static char g_wifi_name[32] = {0};
@@ -201,7 +204,6 @@ static pthread_once_t g_tel_once = PTHREAD_ONCE_INIT;
 static pthread_t g_tel_thread;
 static bool g_tel_thread_on = false;
 static atomic_bool g_tel_stop = false;
-static atomic_llong g_tel_demand_ms = 0;
 
 static void telemetry_worker_shutdown(void);
 static void sample_cpu_raw(BStatsCpuSample *out);
@@ -213,7 +215,6 @@ static void sample_battery_raw(BStatsBatterySample *out);
 static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count);
 static uint32_t sample_fans_raw(BStatsFanEntry *out, uint32_t max_count);
 static void sample_procs_raw(void);
-static void touch_demand(void);
 
 // ── SMC Read-Only Helper ───────────────────────────────────────────────────
 
@@ -912,10 +913,11 @@ static void public_ip_fetch_async(void) {
 
 void bstats_set_public_ip_enabled(uint32_t enabled) {
     pthread_mutex_lock(&g_ip_mu);
+    bool was_enabled = g_public_ip_enabled;
     g_public_ip_enabled = (enabled != 0u);
     if (!g_public_ip_enabled) g_public_ip[0] = '\0';
     pthread_mutex_unlock(&g_ip_mu);
-    if (enabled) public_ip_fetch_async();
+    if (enabled && !was_enabled) public_ip_fetch_async();
 }
 
 void bstats_trigger_public_ip_refresh(void) {
@@ -1242,6 +1244,88 @@ static void sample_battery_raw(BStatsBatterySample *out) {
 
 // ── Sensors (IOHID Apple Silicon + SMC + Battery) ──────────────────────────
 
+enum {
+    SENSOR_CPU_CORE = 1u,
+    SENSOR_GPU_CORE = 2u,
+    SENSOR_CPU_DIE_FALLBACK = 3u,
+    SENSOR_GPU_PROXIMITY_FALLBACK = 4u,
+};
+
+static uint32_t core_sensor_group(NSString *product) {
+    NSString *name = product.lowercaseString;
+    if ([name hasPrefix:@"pacc mtr temp"] || [name hasPrefix:@"eacc mtr temp"] ||
+        [name hasPrefix:@"cpu core"] || [name hasPrefix:@"cpu p-core"] ||
+        [name hasPrefix:@"cpu e-core"]) return SENSOR_CPU_CORE;
+    if ([name hasPrefix:@"gpu mtr temp"] || [name hasPrefix:@"gpu core"] ||
+        [name hasPrefix:@"gpu cluster"]) return SENSOR_GPU_CORE;
+    return 0u;
+}
+
+typedef struct {
+    const char *cpu[18];
+    const char *gpu[8];
+} CoreSmcKeys;
+
+// SMC keys vary across chip generations. Sensor IDs checked against the open
+// Stats hardware mapping: https://github.com/exelban/stats/blob/master/Modules/Sensors/values.swift
+static CoreSmcKeys core_smc_keys(void) {
+    const char *chip = g_cpu_brand;
+    if (strcmp(chip, "Apple M1") == 0 || strncmp(chip, "Apple M1 ", 9) == 0) {
+        return (CoreSmcKeys){
+            .cpu = {"Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b"},
+            .gpu = {"Tg05", "Tg0D", "Tg0L", "Tg0T"},
+        };
+    }
+    if (strcmp(chip, "Apple M2") == 0 || strncmp(chip, "Apple M2 ", 9) == 0) {
+        return (CoreSmcKeys){
+            .cpu = {"Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j"},
+            .gpu = {"Tg0f", "Tg0j"},
+        };
+    }
+    if (strcmp(chip, "Apple M3") == 0 || strncmp(chip, "Apple M3 ", 9) == 0) {
+        return (CoreSmcKeys){
+            .cpu = {"Te05", "Te0L", "Te0P", "Te0S", "Tf04", "Tf09", "Tf0A", "Tf0B",
+                    "Tf0D", "Tf0E", "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E"},
+            .gpu = {"Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A"},
+        };
+    }
+    if (strcmp(chip, "Apple M4") == 0 || strncmp(chip, "Apple M4 ", 9) == 0) {
+        bool base = strcmp(chip, "Apple M4") == 0;
+        // M4 Pro alternatives: https://github.com/exelban/stats/issues/3270
+        bool pro = strcmp(chip, "Apple M4 Pro") == 0;
+        return (CoreSmcKeys){
+            .cpu = {"Te05", "Te0S", pro ? "Te06" : "Te09", pro ? "Te0T" : "Te0H",
+                    "Tp01", "Tp05", "Tp09", "Tp0D", pro ? "Tp0H" : "Tp0V", "Tp0Y", "Tp0b", "Tp0e"},
+            .gpu = {base ? "Tg0G" : "Tg1U", base ? "Tg0H" : "Tg1k", "Tg0K", "Tg0L", "Tg0d", "Tg0e", "Tg0j", "Tg0k"},
+        };
+    }
+    if (strcmp(chip, "Apple M5") == 0 || strncmp(chip, "Apple M5 ", 9) == 0) {
+        return (CoreSmcKeys){
+            .cpu = {"Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U",
+                    "Tp0X", "Tp0a", "Tp0d", "Tp0g", "Tp0j", "Tp0m", "Tp0p", "Tp0u", "Tp0y"},
+            .gpu = {"Tg0U", "Tg0X", "Tg0d", "Tg0g", "Tg0j", "Tg1Y", "Tg1c", "Tg1g"},
+        };
+    }
+    return (CoreSmcKeys){0};
+}
+
+static uint32_t append_core_smc_readings(BStatsSensorEntry *out, uint32_t count, uint32_t capacity,
+                                         const char *const *keys, size_t key_count, uint32_t group) {
+    for (uint32_t i = 0; i < count; i++) {
+        if (out[i].group == group) return count;
+    }
+    for (size_t i = 0; i < key_count && keys[i] && count < capacity; i++) {
+        double value;
+        if (!smc_read_double(keys[i], &value) || !isfinite(value) || value <= 1.0 || value >= 130.0) continue;
+        BStatsSensorEntry *entry = &out[count++];
+        memset(entry, 0, sizeof(*entry));
+        entry->value = value;
+        entry->group = group;
+        copy_cstr_u8(entry->name, sizeof(entry->name), keys[i]);
+    }
+    return count;
+}
+
 static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count) {
     if (!out || max_count == 0) return 0u;
     uint32_t count = 0;
@@ -1261,7 +1345,8 @@ static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count) {
                     for (CFIndex i = 0; i < n && count < max_count; i++) {
                         void *svc = (void *)CFArrayGetValueAtIndex(svcs, i);
                         CFTypeRef prod = fn_hid_prop(svc, CFSTR("Product"));
-                        if (!prod || CFGetTypeID(prod) != CFStringGetTypeID()) continue;
+                        if (!prod) continue;
+                        if (CFGetTypeID(prod) != CFStringGetTypeID()) { CFRelease(prod); continue; }
                         NSString *name = (__bridge NSString *)prod;
                         void *ev = fn_hid_ev(svc, HID_EVENT_TEMP, 0, 0);
                         if (!ev) { CFRelease(prod); continue; }
@@ -1279,6 +1364,7 @@ static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count) {
                             memset(e, 0, sizeof(*e));
                             e->kind = 0u;
                             e->value = temp;
+                            e->group = core_sensor_group(name);
                             copy_cstr_u8(e->name, sizeof(e->name), disp.UTF8String);
                         }
                         CFRelease(prod);
@@ -1289,22 +1375,26 @@ static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count) {
             }
         }
 
-        // 2. Fallback/supplemental read-only SMC keys (temps & power)
-        typedef struct SmcDesc { const char *key; const char *label; uint32_t kind; } SmcDesc;
+        init_metadata_once();
+        CoreSmcKeys keys = core_smc_keys();
+        count = append_core_smc_readings(out, count, max_count, keys.cpu,
+                                         sizeof(keys.cpu) / sizeof(keys.cpu[0]), SENSOR_CPU_CORE);
+        count = append_core_smc_readings(out, count, max_count, keys.gpu,
+                                         sizeof(keys.gpu) / sizeof(keys.gpu[0]), SENSOR_GPU_CORE);
+
+        // 2. Supplemental read-only SMC keys for thermal alerts and fallback display.
+        typedef struct SmcDesc { const char *key; const char *label; uint32_t kind; uint32_t group; } SmcDesc;
         static const SmcDesc kSmcKeys[] = {
-            {"TC0P", "CPU Proximity", 0},
-            {"TC0D", "CPU Die", 0},
-            {"Tp09", "CPU P-Core", 0},
-            {"Tp01", "CPU Core 1", 0},
-            {"Tg05", "GPU Cluster", 0},
-            {"TG0P", "GPU Proximity", 0},
-            {"TM0P", "Memory", 0},
-            {"TB0T", "Battery", 0},
-            {"TN0D", "NAND Flash", 0},
-            {"PSTR", "System Power", 1},
-            {"PC0C", "CPU Power", 1},
-            {"PG0R", "GPU Power", 1},
-            {"VP0R", "Bus Voltage", 2},
+            {"TC0P", "CPU Proximity", 0, 0u},
+            {"TC0D", "CPU Die", 0, SENSOR_CPU_DIE_FALLBACK},
+            {"TG0P", "GPU Proximity", 0, SENSOR_GPU_PROXIMITY_FALLBACK},
+            {"TM0P", "Memory", 0, 0u},
+            {"TB0T", "Battery", 0, 0u},
+            {"TN0D", "NAND Flash", 0, 0u},
+            {"PSTR", "System Power", 1, 0u},
+            {"PC0C", "CPU Power", 1, 0u},
+            {"PG0R", "GPU Power", 1, 0u},
+            {"VP0R", "Bus Voltage", 2, 0u},
         };
         if (count < max_count) {
             for (size_t i = 0; i < sizeof(kSmcKeys) / sizeof(kSmcKeys[0]) && count < max_count; i++) {
@@ -1316,17 +1406,16 @@ static uint32_t sample_sensors_raw(BStatsSensorEntry *out, uint32_t max_count) {
                 BStatsSensorEntry *e = &out[count++];
                 memset(e, 0, sizeof(*e));
                 e->kind = kSmcKeys[i].kind;
+                e->group = kSmcKeys[i].group;
                 e->value = val;
                 copy_cstr_u8(e->name, sizeof(e->name), kSmcKeys[i].label);
             }
         }
 
         // 3. Always include real battery temperature, power & Apple Silicon system load if present
-        BStatsBatterySample bat;
-        if (g_bat_last_t > 0.0 && now_mono_sec() - g_bat_last_t < 1.0) {
+        BStatsBatterySample bat = {0};
+        if (atomic_load(&g_polling_ms[BSTATS_MOD_BATTERY]) && g_bat_last_t > 0.0) {
             bat = g_bat_last;
-        } else {
-            sample_battery_raw(&bat);
         }
         if (bat.present) {
             io_service_t bat_svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
@@ -1522,7 +1611,6 @@ static void refresh_bluetooth_worker(void) {
         memcpy(g_bt_entries, tmp, sizeof(BStatsBtEntry) * count);
         g_bt_count = count;
         g_bt_fetching = false;
-        g_bt_last_t = now_mono_sec();
         pthread_mutex_unlock(&g_bt_mu);
     }
 }
@@ -1537,22 +1625,16 @@ void bstats_trigger_bluetooth_refresh(void) {
     pthread_mutex_unlock(&g_bt_mu);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         refresh_bluetooth_worker();
+        atomic_fetch_or(&g_changed_modules, 1u << BSTATS_MOD_BLUETOOTH);
     });
 }
 
 uint32_t bstats_sample_bluetooth(BStatsBtEntry *out, uint32_t max_count) {
     if (!out || max_count == 0) return 0u;
-    touch_demand();
-    double now = now_mono_sec();
-    bool should_refresh = false;
     pthread_mutex_lock(&g_bt_mu);
     uint32_t n = g_bt_count < max_count ? g_bt_count : max_count;
     if (n > 0) memcpy(out, g_bt_entries, sizeof(BStatsBtEntry) * n);
-    if (!g_bt_fetching && (g_bt_last_t == 0.0 || now - g_bt_last_t > 20.0)) {
-        should_refresh = true;
-    }
     pthread_mutex_unlock(&g_bt_mu);
-    if (should_refresh) bstats_trigger_bluetooth_refresh();
     return n;
 }
 
@@ -1580,20 +1662,51 @@ static int cmp_proc_ram(const void *a, const void *b) {
     return 0;
 }
 
-static void fill_proc_name(pid_t pid, uint8_t dst[64]) {
-    char name[256] = {0};
-    if (proc_name(pid, name, sizeof(name)) > 0 && name[0] != '\0') {
-        copy_cstr_u8(dst, 64, name);
-        return;
-    }
+static void fill_proc_labels(BStatsProcEntry *entry) {
     char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
-    if (proc_pidpath(pid, path, sizeof(path)) > 0) {
-        const char *slash = strrchr(path, '/');
-        copy_cstr_u8(dst, 64, slash ? (slash + 1) : path);
-        return;
+    char name[256] = {0};
+    if (proc_pidpath(entry->pid, path, sizeof(path)) > 0) {
+        const char *app_end = strstr(path, ".app/");
+        if (app_end) {
+            size_t length = (size_t)(app_end - path) + 4;
+            if (length < sizeof(entry->app_path)) {
+                memcpy(entry->app_path, path, length);
+                NSString *bundlePath = [[NSString alloc] initWithBytes:path length:length encoding:NSUTF8StringEncoding];
+                NSString *bundle = bundlePath.lastPathComponent.stringByDeletingPathExtension;
+                copy_cstr_u8(entry->app_name, sizeof(entry->app_name), bundle.UTF8String);
+            }
+        }
     }
-    snprintf(name, sizeof(name), "pid %d", pid);
-    copy_cstr_u8(dst, 64, name);
+    if (proc_name(entry->pid, name, sizeof(name)) <= 0 || name[0] == '\0') {
+        const char *slash = strrchr(path, '/');
+        if (slash) copy_cstr_u8(entry->name, sizeof(entry->name), slash + 1);
+        else {
+            snprintf(name, sizeof(name), "PID %d", entry->pid);
+            copy_cstr_u8(entry->name, sizeof(entry->name), name);
+        }
+    } else {
+        copy_cstr_u8(entry->name, sizeof(entry->name), name);
+    }
+}
+
+static uint64_t quittable_process_start(pid_t pid) {
+    if (pid <= 1 || pid == getpid() || getuid() == 0) return 0;
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != (int)sizeof(info)) return 0;
+    if (info.pbi_uid != getuid() || info.pbi_ruid != getuid()) return 0;
+    return info.pbi_start_tvsec * UINT64_C(1000000) + info.pbi_start_tvusec;
+}
+
+uint32_t bstats_quit_process(int32_t pid, uint64_t started_at) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        uint64_t current = quittable_process_start(pid);
+        if (current == 0 || current != started_at) return 2u;
+
+        if (app) return [app terminate] ? 1u : 3u;
+        if (kill(pid, SIGTERM) == 0) return 1u;
+        return errno == ESRCH ? 2u : 3u;
+    }
 }
 
 static void sample_procs_raw(void) {
@@ -1654,19 +1767,25 @@ static void sample_procs_raw(void) {
     qsort(rows, n_rows, sizeof(ProcRowWork), cmp_proc_cpu);
     g_top_cpu_count = (uint32_t)(n_rows < BSTATS_MAX_PROCS ? n_rows : BSTATS_MAX_PROCS);
     for (uint32_t i = 0; i < g_top_cpu_count; i++) {
-        g_top_cpu[i].pid = rows[i].pid;
-        g_top_cpu[i].cpu_pct = rows[i].cpu_pct;
-        g_top_cpu[i].mem_bytes = rows[i].mem_bytes;
-        fill_proc_name(rows[i].pid, g_top_cpu[i].name);
+        g_top_cpu[i] = (BStatsProcEntry) {
+            .pid = rows[i].pid,
+            .cpu_pct = rows[i].cpu_pct,
+            .mem_bytes = rows[i].mem_bytes,
+            .started_at = quittable_process_start(rows[i].pid),
+        };
+        fill_proc_labels(&g_top_cpu[i]);
     }
 
     qsort(rows, n_rows, sizeof(ProcRowWork), cmp_proc_ram);
     g_top_ram_count = (uint32_t)(n_rows < BSTATS_MAX_PROCS ? n_rows : BSTATS_MAX_PROCS);
     for (uint32_t i = 0; i < g_top_ram_count; i++) {
-        g_top_ram[i].pid = rows[i].pid;
-        g_top_ram[i].cpu_pct = rows[i].cpu_pct;
-        g_top_ram[i].mem_bytes = rows[i].mem_bytes;
-        fill_proc_name(rows[i].pid, g_top_ram[i].name);
+        g_top_ram[i] = (BStatsProcEntry) {
+            .pid = rows[i].pid,
+            .cpu_pct = rows[i].cpu_pct,
+            .mem_bytes = rows[i].mem_bytes,
+            .started_at = quittable_process_start(rows[i].pid),
+        };
+        fill_proc_labels(&g_top_ram[i]);
     }
 
     free(g_proc_prev);
@@ -1738,84 +1857,120 @@ static int64_t mono_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
-// Sensors (IOHID temperature services + SMC) are the most expensive samplers.
-// Refresh them every 2 s and reuse the cache between samples.
-static void sample_sensors_cached(BStatsSensorEntry *out, uint32_t *out_count) {
-    if (!out || !out_count) return;
-    double now = now_mono_sec();
-    if (g_sensor_cache_t <= 0.0 || now - g_sensor_cache_t >= 4.0) {
-        g_sensor_cache_count = sample_sensors_raw(g_sensor_cache, BSTATS_MAX_SENSORS);
-        g_sensor_cache_t = now;
+// Each sampler owns its cadence. Publish only the modules that acquired fresh data.
+#define MODULE_BIT(id) (1u << (id))
+#define PROCESS_SAMPLE (1u << BSTATS_MOD_COUNT)
+static atomic_bool g_refresh_modules;
+static atomic_bool g_polling_paused = true;
+
+void bstats_set_module_polling(uint32_t module, uint32_t ms) {
+    if (module < BSTATS_MOD_COUNT && atomic_exchange(&g_polling_ms[module], ms) != ms && g_sampler_wake) {
+        dispatch_semaphore_signal(g_sampler_wake);
     }
-    uint32_t n = g_sensor_cache_count;
-    if (n > BSTATS_MAX_SENSORS) n = BSTATS_MAX_SENSORS;
-    if (n > 0u) memcpy(out, g_sensor_cache, sizeof(BStatsSensorEntry) * n);
-    *out_count = n;
 }
 
-static void sample_all_raw(TelemetrySnapshot *s) {
-    sample_cpu_raw(&s->cpu);
-    sample_gpu_raw(&s->gpu);
-    sample_ram_raw(&s->ram);
-    sample_disk_io_raw(&s->disk);
-    s->vol_count = g_disk_vol_count;
-    memcpy(s->vols, g_disk_vols, sizeof(s->vols));
-    sample_net_raw(&s->net);
-    s->if_count = g_net_if_count;
-    memcpy(s->ifs, g_net_ifs, sizeof(s->ifs));
-    sample_battery_raw(&s->bat);
-    sample_sensors_cached(s->sensors, &s->sensor_count);
-    s->fan_count = sample_fans_raw(s->fans, BSTATS_MAX_FANS);
-    double nowp = now_mono_sec();
-    if (g_procs_cache_t <= 0.0 || nowp - g_procs_cache_t >= 2.0) {
-        sample_procs_raw();
-        g_procs_cache_t = nowp;
+void bstats_set_polling_paused(uint32_t paused) {
+    if (atomic_exchange(&g_polling_paused, paused != 0u) != (paused != 0u) && g_sampler_wake) {
+        dispatch_semaphore_signal(g_sampler_wake);
     }
-    s->top_cpu_count = g_top_cpu_count;
-    memcpy(s->top_cpu, g_top_cpu, sizeof(s->top_cpu));
-    s->top_ram_count = g_top_ram_count;
-    memcpy(s->top_ram, g_top_ram, sizeof(s->top_ram));
+}
+
+void bstats_request_refresh(void) {
+    atomic_store(&g_refresh_modules, true);
+    if (g_sampler_wake) dispatch_semaphore_signal(g_sampler_wake);
+}
+
+uint32_t bstats_take_changed_modules(void) {
+    return atomic_exchange(&g_changed_modules, 0u);
+}
+
+static uint32_t sample_due_modules(TelemetrySnapshot *s, uint32_t due) {
+    if (due & MODULE_BIT(BSTATS_MOD_CPU)) sample_cpu_raw(&s->cpu);
+    if (due & MODULE_BIT(BSTATS_MOD_GPU)) sample_gpu_raw(&s->gpu);
+    if (due & MODULE_BIT(BSTATS_MOD_RAM)) sample_ram_raw(&s->ram);
+    if (due & MODULE_BIT(BSTATS_MOD_DISK)) {
+        sample_disk_io_raw(&s->disk);
+        s->vol_count = g_disk_vol_count;
+        memcpy(s->vols, g_disk_vols, sizeof(s->vols));
+    }
+    if (due & MODULE_BIT(BSTATS_MOD_NETWORK)) {
+        sample_net_raw(&s->net);
+        s->if_count = g_net_if_count;
+        memcpy(s->ifs, g_net_ifs, sizeof(s->ifs));
+    }
+    if (due & MODULE_BIT(BSTATS_MOD_BATTERY)) sample_battery_raw(&s->bat);
+    if (due & MODULE_BIT(BSTATS_MOD_SENSORS)) {
+        s->sensor_count = sample_sensors_raw(s->sensors, BSTATS_MAX_SENSORS);
+    }
+    if (due & MODULE_BIT(BSTATS_MOD_FANS)) {
+        s->fan_count = sample_fans_raw(s->fans, BSTATS_MAX_FANS);
+    }
+    if (due & MODULE_BIT(BSTATS_MOD_BLUETOOTH)) bstats_trigger_bluetooth_refresh();
+
+    const uint32_t process_modules = MODULE_BIT(BSTATS_MOD_CPU) | MODULE_BIT(BSTATS_MOD_RAM);
+    double now = now_mono_sec();
+    bool visible = atomic_load(&g_proc_lists_visible);
+    bool refresh = atomic_exchange(&g_proc_refresh, false);
+    if (visible && (refresh || ((due & process_modules) &&
+                   (g_procs_cache_t <= 0.0 || now - g_procs_cache_t >= 0.5)))) {
+        sample_procs_raw();
+        g_procs_cache_t = now;
+        s->top_cpu_count = g_top_cpu_count;
+        memcpy(s->top_cpu, g_top_cpu, sizeof(s->top_cpu));
+        s->top_ram_count = g_top_ram_count;
+        memcpy(s->top_ram, g_top_ram, sizeof(s->top_ram));
+    }
+    return (due & ~MODULE_BIT(BSTATS_MOD_BLUETOOTH)) | (refresh ? PROCESS_SAMPLE : 0u);
 }
 
 static void *telemetry_worker_main(void *arg) {
     (void)arg;
-    int64_t last_demand = 0;
-    int64_t last_sample = 0;
+    TelemetrySnapshot work = g_snap;
+    int64_t last[BSTATS_MOD_COUNT] = {0};
     while (!atomic_load(&g_tel_stop)) {
-        // Poll every 100 ms so shutdown is quick and new UI demand is seen promptly.
-        for (int i = 0; i < 5 && !atomic_load(&g_tel_stop); i++) usleep(100000);
-        if (atomic_load(&g_tel_stop)) break;
+        bool refresh = atomic_exchange(&g_refresh_modules, false);
+        bool paused = atomic_load(&g_polling_paused);
         int64_t now = mono_ms();
-        int64_t demand = atomic_load(&g_tel_demand_ms);
-        // Only sample while the UI is actively reading (paused or idle -> no work),
-        // and only when a new UI read arrived (no wasted double samples).
-        if (demand <= 0 || now - demand > 4000) continue;
-        if (demand == last_demand) continue;
-        if (last_sample > 0 && now - last_sample < 350) continue;
-        last_demand = demand;
-        last_sample = now;
-        TelemetrySnapshot work;
-        memset(&work, 0, sizeof(work));
+        int64_t wait_ms = INT64_MAX;
+        uint32_t due = 0u;
+        bool process_monitoring = false;
+        for (uint32_t i = 0; i < BSTATS_MOD_COUNT; i++) {
+            uint32_t interval = atomic_load(&g_polling_ms[i]);
+            if (!interval) {
+                last[i] = 0;
+                continue;
+            }
+            if (i == BSTATS_MOD_CPU || i == BSTATS_MOD_RAM) process_monitoring = true;
+            if (paused && !refresh) continue;
+            int64_t remaining = last[i] + interval - now;
+            if (refresh || remaining <= 0 || last[i] == 0) {
+                due |= MODULE_BIT(i);
+                last[i] = now;
+            } else if (remaining < wait_ms) {
+                wait_ms = remaining;
+            }
+        }
+        bool process_refresh = !paused && process_monitoring && atomic_load(&g_proc_refresh);
+        if (due == 0u && !process_refresh) {
+            dispatch_time_t deadline = wait_ms == INT64_MAX ? DISPATCH_TIME_FOREVER :
+                dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC);
+            dispatch_semaphore_wait(g_sampler_wake, deadline);
+            continue;
+        }
+        uint32_t changed;
         @autoreleasepool {
-            sample_all_raw(&work);
+            changed = sample_due_modules(&work, due);
         }
         pthread_mutex_lock(&g_snap_mu);
         g_snap = work;
+        atomic_fetch_or(&g_changed_modules, changed);
         pthread_mutex_unlock(&g_snap_mu);
     }
     return NULL;
 }
 
 static void telemetry_begin(void) {
-    TelemetrySnapshot work;
-    memset(&work, 0, sizeof(work));
-    @autoreleasepool {
-        sample_all_raw(&work);
-    }
-    pthread_mutex_lock(&g_snap_mu);
-    g_snap = work;
-    pthread_mutex_unlock(&g_snap_mu);
-    atomic_store(&g_tel_demand_ms, (long long)mono_ms());
+    g_sampler_wake = dispatch_semaphore_create(0);
     if (pthread_create(&g_tel_thread, NULL, telemetry_worker_main, NULL) == 0) {
         g_tel_thread_on = true;
     }
@@ -1828,21 +1983,15 @@ void bstats_telemetry_init(void) {
 static void telemetry_worker_shutdown(void) {
     atomic_store(&g_tel_stop, true);
     if (g_tel_thread_on) {
+        dispatch_semaphore_signal(g_sampler_wake);
         pthread_join(g_tel_thread, NULL);
         g_tel_thread_on = false;
     }
 }
 
-static void touch_demand(void) {
-    atomic_store(&g_tel_demand_ms, (long long)mono_ms());
-}
-
-// ── Public cached samplers (UI thread) ────────────────────────────────────
-
 void bstats_sample_cpu(BStatsCpuSample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.cpu;
     pthread_mutex_unlock(&g_snap_mu);
@@ -1851,7 +2000,6 @@ void bstats_sample_cpu(BStatsCpuSample *out) {
 void bstats_sample_gpu(BStatsGpuSample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.gpu;
     pthread_mutex_unlock(&g_snap_mu);
@@ -1860,7 +2008,6 @@ void bstats_sample_gpu(BStatsGpuSample *out) {
 void bstats_sample_ram(BStatsRamSample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.ram;
     pthread_mutex_unlock(&g_snap_mu);
@@ -1869,7 +2016,6 @@ void bstats_sample_ram(BStatsRamSample *out) {
 void bstats_sample_disk_io(BStatsDiskIoSample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.disk;
     out->volume_count = g_snap.vol_count;
@@ -1879,7 +2025,6 @@ void bstats_sample_disk_io(BStatsDiskIoSample *out) {
 uint32_t bstats_sample_disk_volume(uint32_t index, BStatsDiskVolumeInfo *out) {
     if (!out) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t ok = 0u;
     if (index < g_snap.vol_count && index < BSTATS_MAX_VOLUMES) {
@@ -1893,7 +2038,6 @@ uint32_t bstats_sample_disk_volume(uint32_t index, BStatsDiskVolumeInfo *out) {
 void bstats_sample_net(BStatsNetSample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.net;
     out->iface_count = g_snap.if_count;
@@ -1903,7 +2047,6 @@ void bstats_sample_net(BStatsNetSample *out) {
 uint32_t bstats_sample_net_iface(uint32_t index, BStatsNetIfaceInfo *out) {
     if (!out) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t ok = 0u;
     if (index < g_snap.if_count && index < BSTATS_MAX_NET_IFS) {
@@ -1917,7 +2060,6 @@ uint32_t bstats_sample_net_iface(uint32_t index, BStatsNetIfaceInfo *out) {
 void bstats_sample_battery(BStatsBatterySample *out) {
     if (!out) return;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     *out = g_snap.bat;
     pthread_mutex_unlock(&g_snap_mu);
@@ -1926,7 +2068,6 @@ void bstats_sample_battery(BStatsBatterySample *out) {
 uint32_t bstats_sample_sensors(BStatsSensorEntry *out, uint32_t max_count) {
     if (!out || max_count == 0u) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t n = g_snap.sensor_count;
     if (n > max_count) n = max_count;
@@ -1939,7 +2080,6 @@ uint32_t bstats_sample_sensors(BStatsSensorEntry *out, uint32_t max_count) {
 uint32_t bstats_sample_fans(BStatsFanEntry *out, uint32_t max_count) {
     if (!out || max_count == 0u) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t n = g_snap.fan_count;
     if (n > max_count) n = max_count;
@@ -1949,15 +2089,17 @@ uint32_t bstats_sample_fans(BStatsFanEntry *out, uint32_t max_count) {
     return n;
 }
 
-void bstats_sample_procs(void) {
-    bstats_telemetry_init();
-    touch_demand();
+void bstats_set_process_lists_visible(uint32_t visible) {
+    bool was_visible = atomic_exchange(&g_proc_lists_visible, visible != 0u);
+    if (visible && !was_visible) {
+        atomic_store(&g_proc_refresh, true);
+        if (g_sampler_wake) dispatch_semaphore_signal(g_sampler_wake);
+    }
 }
 
 uint32_t bstats_get_top_cpu_proc(uint32_t index, BStatsProcEntry *out) {
     if (!out) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t ok = 0u;
     if (index < g_snap.top_cpu_count && index < BSTATS_MAX_PROCS) {
@@ -1971,7 +2113,6 @@ uint32_t bstats_get_top_cpu_proc(uint32_t index, BStatsProcEntry *out) {
 uint32_t bstats_get_top_ram_proc(uint32_t index, BStatsProcEntry *out) {
     if (!out) return 0u;
     bstats_telemetry_init();
-    touch_demand();
     pthread_mutex_lock(&g_snap_mu);
     uint32_t ok = 0u;
     if (index < g_snap.top_ram_count && index < BSTATS_MAX_PROCS) {

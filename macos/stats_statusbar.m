@@ -89,11 +89,11 @@ static bool is_menubar_dark(void) {
 }
 
 static NSColor *fg_primary(bool dark) {
-    return dark ? [NSColor colorWithWhite:1.0 alpha:0.94] : [NSColor colorWithWhite:0.0 alpha:0.88];
+    return dark ? [NSColor colorWithWhite:1.0 alpha:0.94] : NSColor.whiteColor;
 }
 
 static NSColor *fg_secondary(bool dark) {
-    return dark ? [NSColor colorWithWhite:1.0 alpha:0.60] : [NSColor colorWithWhite:0.0 alpha:0.55];
+    return dark ? [NSColor colorWithWhite:1.0 alpha:0.60] : NSColor.whiteColor;
 }
 
 static NSColor *track_color(bool dark) {
@@ -117,6 +117,8 @@ static NSStatusItem *g_items[BSTATS_MOD_COUNT];
 static NSStatusItem *g_combined_item = nil;
 static BStatsWidgetRender g_widgets[BSTATS_MOD_COUNT];
 static bool g_has_widget[BSTATS_MOD_COUNT];
+static NSSize g_widget_sizes[BSTATS_MOD_COUNT];
+static bool g_widget_dirty[BSTATS_MOD_COUNT];
 
 static id g_global_click_mon = nil;
 static id g_local_click_mon = nil;
@@ -151,11 +153,50 @@ static NSSize measure_text(NSString *s, NSFont *font) {
 
 static void draw_text_at(NSString *s, NSFont *font, NSColor *color, CGFloat x, CGFloat y) {
     if (!s || s.length == 0) return;
-    NSDictionary *attrs = @{
+    NSMutableDictionary *attrs = [@{
         NSFontAttributeName: font,
         NSForegroundColorAttributeName: color,
-    };
+    } mutableCopy];
+    if ([color isEqual:NSColor.whiteColor]) {
+        static NSShadow *whiteTextShadow;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            whiteTextShadow = [NSShadow new];
+            whiteTextShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.85];
+            whiteTextShadow.shadowBlurRadius = 1.5;
+        });
+        attrs[NSShadowAttributeName] = whiteTextShadow;
+    }
     [s drawAtPoint:NSMakePoint(x, y) withAttributes:attrs];
+}
+
+static CGFloat aligned_text_x(uint32_t alignment, CGFloat width, CGFloat left, CGFloat right, CGFloat automatic) {
+    CGFloat spare = fmax(0.0, right - left - width);
+    switch (alignment) {
+        case 1u: return left;
+        case 2u: return left + spare * 0.5;
+        case 3u: return left + spare;
+        default: return automatic;
+    }
+}
+
+static CGFloat text_status_inset(const BStatsWidgetRender *w) {
+    if (!w->colorize) return 0.0;
+    switch (w->widget_kind) {
+        case BSTATS_W_MINI:
+        case BSTATS_W_LABEL:
+        case BSTATS_W_SWAP:
+        case BSTATS_W_STACK:
+        case BSTATS_W_RAM_SWAP_MINI:
+        case BSTATS_W_MEMORY_SWAP:
+            return 9.0;
+        default:
+            return 0.0;
+    }
+}
+
+static CGFloat bar_heading_width(const BStatsWidgetRender *w, CGFloat measured) {
+    return w->text_alignment == 0u ? measured : fmax(measured, 22.0);
 }
 
 static NSSize compute_widget_size(const BStatsWidgetRender *w, bool dark) {
@@ -164,12 +205,14 @@ static NSSize compute_widget_size(const BStatsWidgetRender *w, bool dark) {
     NSString *l1 = u8_to_nsstr(w->line1, sizeof(w->line1));
     NSString *l2 = u8_to_nsstr(w->line2, sizeof(w->line2));
 
+    NSString *reserve = @"100%";
+    CGFloat inset = text_status_inset(w);
     switch (w->widget_kind) {
         case BSTATS_W_MINI: {
             CGFloat w1 = measure_text(lbl, mono_font(7.5, NSFontWeightSemibold)).width;
             CGFloat w2 = measure_text(l1, mono_font(10.5, NSFontWeightSemibold)).width;
-            CGFloat inner = fmax(w1, w2);
-            return NSMakeSize(fmax(28.0, inner + 6.0), h);
+            CGFloat inner = fmax(w1, fmax(w2, measure_text(reserve, mono_font(10.5, NSFontWeightSemibold)).width));
+            return NSMakeSize(fmax(28.0, inner + 6.0) + inset, h);
         }
         case BSTATS_W_LINE_CHART: {
             CGFloat cw = 36.0;
@@ -189,7 +232,7 @@ static NSSize compute_widget_size(const BStatsWidgetRender *w, bool dark) {
             }
             if (w->show_label) {
                 CGFloat lw = measure_text(lbl, mono_font(7.5, NSFontWeightSemibold)).width;
-                bw += lw + 3.0;
+                bw += bar_heading_width(w, lw) + 3.0;
             }
             return NSMakeSize(bw + 4.0, h);
         }
@@ -202,17 +245,18 @@ static NSSize compute_widget_size(const BStatsWidgetRender *w, bool dark) {
             }
             return NSMakeSize(cw + 4.0, h);
         }
+        case BSTATS_W_SWAP:
         case BSTATS_W_LABEL: {
             NSString *full = (w->show_label && lbl.length > 0)
                 ? [NSString stringWithFormat:@"%@ %@", lbl, l1]
                 : l1;
             CGFloat tw = measure_text(full, mono_font(11.5, NSFontWeightMedium)).width;
-            return NSMakeSize(fmax(24.0, tw + 6.0), h);
+            return NSMakeSize(fmax(24.0, tw + 6.0) + inset, h);
         }
         case BSTATS_W_SPEED: {
             CGFloat w1 = measure_text(l1, mono_font(8.5, NSFontWeightMedium)).width;
             CGFloat w2 = measure_text(l2, mono_font(8.5, NSFontWeightMedium)).width;
-            return NSMakeSize(fmax(48.0, fmax(w1, w2) + 12.0), h);
+            return NSMakeSize(fmax(measure_text(@"999.9 MiB/s", mono_font(8.5, NSFontWeightMedium)).width, fmax(w1, w2)) + 12.0, h);
         }
         case BSTATS_W_BATTERY: {
             CGFloat bw = 26.0;
@@ -221,10 +265,20 @@ static NSSize compute_widget_size(const BStatsWidgetRender *w, bool dark) {
             }
             return NSMakeSize(bw + 4.0, h);
         }
+        case BSTATS_W_RAM_SWAP_MINI:
+        case BSTATS_W_MEMORY_SWAP:
         case BSTATS_W_STACK: {
             CGFloat w1 = measure_text(l1, mono_font(8.5, NSFontWeightMedium)).width;
             CGFloat w2 = measure_text(l2, mono_font(8.5, NSFontWeightMedium)).width;
-            return NSMakeSize(fmax(36.0, fmax(w1, w2) + 6.0), h);
+            NSString *stack_reserve = reserve;
+            if (w->module_id == BSTATS_MOD_RAM) stack_reserve = @"999.9 GiB";
+            if (w->widget_kind == BSTATS_W_MEMORY_SWAP) stack_reserve = @"";
+            if (w->widget_kind == BSTATS_W_RAM_SWAP_MINI) stack_reserve = @"100%";
+            if (w->module_id == BSTATS_MOD_SENSORS) stack_reserve = @"CPU 999°F";
+            if (w->module_id == BSTATS_MOD_CPU) stack_reserve = @"U100 S100";
+            CGFloat minWidth = measure_text(stack_reserve, mono_font(8.5, NSFontWeightMedium)).width;
+            return NSMakeSize(fmax(w->widget_kind == BSTATS_W_RAM_SWAP_MINI ? 28.0 : 36.0,
+                                   fmax(minWidth, fmax(w1, w2)) + 6.0) + inset, h);
         }
         case BSTATS_W_STATE: {
             CGFloat sw = 12.0;
@@ -254,7 +308,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
     NSColor *trk = track_color(dark);
     NSColor *accent = (w->accent_rgba != 0u) ? rgba_to_nscolor(w->accent_rgba) : [NSColor systemBlueColor];
     NSColor *accent2 = (w->secondary_rgba != 0u) ? rgba_to_nscolor(w->secondary_rgba) : [NSColor systemGreenColor];
-    NSColor *valColor = (w->colorize != 0u) ? accent : fg;
+    NSColor *valColor = (dark && w->colorize != 0u) ? accent : fg;
 
     NSString *lbl = u8_to_nsstr(w->label, sizeof(w->label));
     NSString *l1 = u8_to_nsstr(w->line1, sizeof(w->line1));
@@ -265,6 +319,21 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
     CGFloat rw = r.size.width;
     CGFloat rh = r.size.height;
 
+    CGFloat inset = text_status_inset(w);
+    if (inset > 0.0) {
+        NSRect dot = NSMakeRect(ox + 3.0, oy + (rh - 5.0) * 0.5, 5.0, 5.0);
+        NSBezierPath *marker = [NSBezierPath bezierPathWithOvalInRect:dot];
+        [accent setFill];
+        [marker fill];
+        if (!dark) {
+            [[NSColor colorWithWhite:0.0 alpha:0.65] setStroke];
+            marker.lineWidth = 0.7;
+            [marker stroke];
+        }
+        ox += inset;
+        rw -= inset;
+    }
+
     switch (w->widget_kind) {
         case BSTATS_W_MINI: {
             NSFont *fTop = mono_font(7.0, NSFontWeightSemibold);
@@ -273,8 +342,8 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             NSSize s2 = measure_text(l1, fBot);
             CGFloat x1 = ox + (rw - s1.width) * 0.5;
             CGFloat x2 = ox + (rw - s2.width) * 0.5;
-            draw_text_at(lbl, fTop, fg2, x1, oy + 12.0);
-            draw_text_at(l1, fBot, valColor, x2, oy + 1.0);
+            draw_text_at(lbl, fTop, fg2, aligned_text_x(w->text_alignment, s1.width, ox + 3.0, ox + rw - 3.0, x1), oy + 12.0);
+            draw_text_at(l1, fBot, valColor, aligned_text_x(w->text_alignment, s2.width, ox + 3.0, ox + rw - 3.0, x2), oy + 1.0);
             break;
         }
         case BSTATS_W_LINE_CHART: {
@@ -346,7 +415,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && l1.length > 0) {
                 NSFont *f = mono_font(9.5, NSFontWeightMedium);
                 NSSize sz = measure_text(l1, f);
-                draw_text_at(l1, f, valColor, chartX + chartW + 4.0, oy + (rh - sz.height) * 0.5);
+                draw_text_at(l1, f, valColor, aligned_text_x(w->text_alignment, sz.width, chartX + chartW + 4.0, ox + rw - 2.0, chartX + chartW + 4.0), oy + (rh - sz.height) * 0.5);
             }
             break;
         }
@@ -355,8 +424,9 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && lbl.length > 0) {
                 NSFont *f = mono_font(7.0, NSFontWeightSemibold);
                 NSSize sz = measure_text(lbl, f);
-                draw_text_at(lbl, f, fg2, bx, oy + (rh - sz.height) * 0.5);
-                bx += sz.width + 3.0;
+                CGFloat headingWidth = bar_heading_width(w, sz.width);
+                draw_text_at(lbl, f, fg2, aligned_text_x(w->text_alignment, sz.width, bx, bx + headingWidth, bx), oy + (rh - sz.height) * 0.5);
+                bx += headingWidth + 3.0;
             }
             CGFloat barY = oy + 3.5;
             CGFloat barH = rh - 7.0;
@@ -415,7 +485,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && l1.length > 0) {
                 NSFont *f = mono_font(9.5, NSFontWeightMedium);
                 NSSize tsz = measure_text(l1, f);
-                draw_text_at(l1, f, valColor, ox + sz + 6.0, oy + (rh - tsz.height) * 0.5);
+                draw_text_at(l1, f, valColor, aligned_text_x(w->text_alignment, tsz.width, ox + sz + 6.0, ox + rw - 2.0, ox + sz + 6.0), oy + (rh - tsz.height) * 0.5);
             }
             break;
         }
@@ -454,17 +524,18 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && l1.length > 0) {
                 NSFont *f = mono_font(9.5, NSFontWeightMedium);
                 NSSize tsz = measure_text(l1, f);
-                draw_text_at(l1, f, valColor, ox + 22.0, oy + (rh - tsz.height) * 0.5);
+                draw_text_at(l1, f, valColor, aligned_text_x(w->text_alignment, tsz.width, ox + 22.0, ox + rw - 2.0, ox + 22.0), oy + (rh - tsz.height) * 0.5);
             }
             break;
         }
+        case BSTATS_W_SWAP:
         case BSTATS_W_LABEL: {
             NSString *full = (w->show_label && lbl.length > 0)
                 ? [NSString stringWithFormat:@"%@ %@", lbl, l1]
                 : l1;
             NSFont *f = mono_font(11.5, NSFontWeightMedium);
             NSSize sz = measure_text(full, f);
-            draw_text_at(full, f, valColor, ox + 3.0, oy + (rh - sz.height) * 0.5);
+            draw_text_at(full, f, valColor, aligned_text_x(w->text_alignment, sz.width, ox + 3.0, ox + rw - 3.0, ox + 3.0), oy + (rh - sz.height) * 0.5);
             break;
         }
         case BSTATS_W_SPEED: {
@@ -479,7 +550,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             [up closePath];
             [upColor setFill];
             [up fill];
-            draw_text_at(l1, f, fg, ox + 10.0, oy + 10.5);
+            draw_text_at(l1, f, fg, aligned_text_x(w->text_alignment, measure_text(l1, f).width, ox + 10.0, ox + rw - 2.0, ox + 10.0), oy + 10.5);
 
             // Download / Read bottom row with tiny downward triangle
             NSBezierPath *dn = [NSBezierPath bezierPath];
@@ -489,7 +560,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             [dn closePath];
             [dnColor setFill];
             [dn fill];
-            draw_text_at(l2, f, fg, ox + 10.0, oy + 0.5);
+            draw_text_at(l2, f, fg, aligned_text_x(w->text_alignment, measure_text(l2, f).width, ox + 10.0, ox + rw - 2.0, ox + 10.0), oy + 0.5);
             break;
         }
         case BSTATS_W_BATTERY: {
@@ -541,14 +612,21 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && l1.length > 0) {
                 NSFont *f = mono_font(10.5, NSFontWeightMedium);
                 NSSize sz = measure_text(l1, f);
-                draw_text_at(l1, f, valColor, bx + bw + 6.0, oy + (rh - sz.height) * 0.5);
+                draw_text_at(l1, f, valColor, aligned_text_x(w->text_alignment, sz.width, bx + bw + 6.0, ox + rw - 2.0, bx + bw + 6.0), oy + (rh - sz.height) * 0.5);
             }
             break;
         }
+        case BSTATS_W_RAM_SWAP_MINI:
+        case BSTATS_W_MEMORY_SWAP:
         case BSTATS_W_STACK: {
             NSFont *f = mono_font(8.5, NSFontWeightMedium);
-            draw_text_at(l1, f, fg, ox + 3.0, oy + 10.5);
-            draw_text_at(l2, f, fg2, ox + 3.0, oy + 0.5);
+            CGFloat w1 = measure_text(l1, f).width;
+            CGFloat w2 = measure_text(l2, f).width;
+            bool compact = w->widget_kind == BSTATS_W_RAM_SWAP_MINI;
+            CGFloat x1 = compact ? ox + (rw - w1) * 0.5 : ox + 3.0;
+            CGFloat x2 = compact ? ox + (rw - w2) * 0.5 : ox + 3.0;
+            draw_text_at(l1, f, valColor, aligned_text_x(w->text_alignment, w1, ox + 3.0, ox + rw - 3.0, x1), oy + 10.5);
+            draw_text_at(l2, f, fg2, aligned_text_x(w->text_alignment, w2, ox + 3.0, ox + rw - 3.0, x2), oy + 0.5);
             break;
         }
         case BSTATS_W_STATE: {
@@ -559,7 +637,7 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
             if (w->show_label && l1.length > 0) {
                 NSFont *f = mono_font(10.5, NSFontWeightMedium);
                 NSSize sz = measure_text(l1, f);
-                draw_text_at(l1, f, fg, ox + d + 6.0, oy + (rh - sz.height) * 0.5);
+                draw_text_at(l1, f, fg, aligned_text_x(w->text_alignment, sz.width, ox + d + 6.0, ox + rw - 2.0, ox + d + 6.0), oy + (rh - sz.height) * 0.5);
             }
             break;
         }
@@ -569,12 +647,12 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
                 NSFont *f2 = mono_font(7.0, NSFontWeightRegular);
                 NSSize s1 = measure_text(l1, f1);
                 NSSize s2 = measure_text(l2, f2);
-                draw_text_at(l1, f1, fg, ox + (rw - s1.width) * 0.5, oy + 10.0);
-                draw_text_at(l2, f2, fg2, ox + (rw - s2.width) * 0.5, oy + 1.5);
+                draw_text_at(l1, f1, fg, aligned_text_x(w->text_alignment, s1.width, ox + 3.0, ox + rw - 3.0, ox + (rw - s1.width) * 0.5), oy + 10.0);
+                draw_text_at(l2, f2, fg2, aligned_text_x(w->text_alignment, s2.width, ox + 3.0, ox + rw - 3.0, ox + (rw - s2.width) * 0.5), oy + 1.5);
             } else {
                 NSFont *f = mono_font(11.5, NSFontWeightMedium);
                 NSSize sz = measure_text(l1, f);
-                draw_text_at(l1, f, fg, ox + 3.0, oy + (rh - sz.height) * 0.5);
+                draw_text_at(l1, f, fg, aligned_text_x(w->text_alignment, sz.width, ox + 3.0, ox + rw - 3.0, ox + 3.0), oy + (rh - sz.height) * 0.5);
             }
             break;
         }
@@ -584,9 +662,10 @@ static void draw_widget_in_rect(const BStatsWidgetRender *w, NSRect r, bool dark
 }
 
 static NSImage *render_widget_image(const BStatsWidgetRender *w, bool dark) {
-    NSSize sz = compute_widget_size(w, dark);
+    NSSize sz = g_widget_sizes[w->module_id];
+    BStatsWidgetRender snapshot = *w;
     NSImage *img = [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
-        draw_widget_in_rect(w, dstRect, dark);
+        draw_widget_in_rect(&snapshot, dstRect, dark);
         return YES;
     }];
     img.template = NO;
@@ -598,22 +677,22 @@ static NSImage *render_combined_image(bool dark) {
         NSSize sizes[BSTATS_MOD_COUNT];
         bool show[BSTATS_MOD_COUNT];
     } layout;
-    CGFloat totalW = 4.0;
+    CGFloat totalW = 2.0;
     CGFloat h = 22.0;
     uint32_t shown = 0;
 
     for (uint32_t i = 0; i < BSTATS_MOD_COUNT; i++) {
         if (g_has_widget[i] && g_widgets[i].enabled != 0u) {
-            layout.sizes[i] = compute_widget_size(&g_widgets[i], dark);
+            layout.sizes[i] = g_widget_sizes[i];
             layout.show[i] = true;
-            totalW += layout.sizes[i].width + (shown > 0 ? 5.0 : 0.0);
+            totalW += layout.sizes[i].width + (shown > 0 ? 4.0 : 0.0);
             shown++;
         } else {
             layout.show[i] = false;
             layout.sizes[i] = NSZeroSize;
         }
     }
-    totalW += 4.0;
+    totalW += 2.0;
 
     if (shown == 0) {
         totalW = 52.0;
@@ -625,17 +704,17 @@ static NSImage *render_combined_image(bool dark) {
             draw_text_at(@"Stats", f, fg_primary(dark), 8.0, 4.0);
             return YES;
         }
-        CGFloat x = 4.0;
+        CGFloat x = 2.0;
         NSColor *sep = dark ? [NSColor colorWithWhite:1.0 alpha:0.15] : [NSColor colorWithWhite:0.0 alpha:0.15];
         uint32_t idx = 0;
         for (uint32_t i = 0; i < BSTATS_MOD_COUNT; i++) {
             if (!layout.show[i]) continue;
             if (idx > 0) {
                 [sep setFill];
-                [[NSBezierPath bezierPathWithRect:NSMakeRect(x - 2.5, 4.0, 1.0, h - 8.0)] fill];
+                [[NSBezierPath bezierPathWithRect:NSMakeRect(x - 2.0, 4.0, 1.0, h - 8.0)] fill];
             }
             draw_widget_in_rect(&g_widgets[i], NSMakeRect(x, 0.0, layout.sizes[i].width, h), dark);
-            x += layout.sizes[i].width + 5.0;
+            x += layout.sizes[i].width + 4.0;
             idx++;
         }
         return YES;
@@ -744,17 +823,31 @@ static NSMenu *build_context_menu(uint32_t module_id) {
     push_event(e);
 }
 
-// Activates the app and brings the dashboard window to the front if it is
-// already visible (a Dock click on a running app otherwise leaves it covered).
+// Raise the dashboard when it is explicitly requested.
 static void bstats_raise_main_window(void) {
     @autoreleasepool {
         [NSApp activateIgnoringOtherApps:YES];
         for (NSWindow *w in [NSApp windows]) {
-            if ([w isVisible] && ![w isKindOfClass:[NSPanel class]] && [w.title isEqualToString:@"BloodStats"]) {
+            if ((w.visible || w.miniaturized) && ![w isKindOfClass:[NSPanel class]] && [w.title isEqualToString:@"BloodStats"]) {
+                if (w.miniaturized) [w deminiaturize:nil];
                 [w makeKeyAndOrderFront:nil];
                 break;
             }
         }
+    }
+}
+
+uint32_t bstats_focus_settings(void) {
+    @autoreleasepool {
+        for (NSWindow *window in NSApp.windows) {
+            if (![window.title isEqualToString:@"BloodStats Settings"]) continue;
+            if (window.miniaturized) [window deminiaturize:nil];
+            if (!window.visible) return 0u;
+            [NSApp activateIgnoringOtherApps:YES];
+            [window makeKeyAndOrderFront:nil];
+            return window.keyWindow ? 1u : 0u;
+        }
+        return 0u;
     }
 }
 
@@ -768,7 +861,7 @@ static void bstats_raise_main_window(void) {
 - (void)handleReopenEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
     (void)event;
     (void)replyEvent;
-    // A Dock icon click or a second launch sends kAEReopenApplication.
+    // Opening an existing instance from Finder requests the dashboard.
     bstats_raise_main_window();
     BStatsEvent e = { BSTATS_EV_OPEN_MAIN, 0, 0, 0, 0, 0 };
     push_event(e);
@@ -840,6 +933,16 @@ static bool point_in_any_status_item(NSPoint screenPt) {
     return false;
 }
 
+static bool point_in_popup(NSPoint point) {
+    for (NSWindow *window in NSApp.windows) {
+        if (window.visible && [window isKindOfClass:NSPanel.class] &&
+            [window.title isEqualToString:@"BloodStats"] && NSPointInRect(point, window.frame)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void install_dismiss_monitors(void) {
     if (!g_global_click_mon) {
         g_global_click_mon = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
@@ -847,7 +950,7 @@ static void install_dismiss_monitors(void) {
             (void)ev;
             if (!g_popup_active) return;
             NSPoint pt = [NSEvent mouseLocation];
-            if (point_in_any_status_item(pt)) return;
+            if (point_in_any_status_item(pt) || point_in_popup(pt)) return;
             BStatsEvent e = { BSTATS_EV_DISMISS_POPUP, g_popup_module, 0, 0, 0, 0 };
             push_event(e);
         }];
@@ -856,12 +959,10 @@ static void install_dismiss_monitors(void) {
         g_local_click_mon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
                                                                  handler:^NSEvent *(NSEvent *ev) {
             if (g_popup_active && ev.window) {
-                if (ev.window.level != NSFloatingWindowLevel && ev.window.level != NSStatusWindowLevel) {
-                    NSPoint pt = [NSEvent mouseLocation];
-                    if (!point_in_any_status_item(pt)) {
-                        BStatsEvent e = { BSTATS_EV_DISMISS_POPUP, g_popup_module, 0, 0, 0, 0 };
-                        push_event(e);
-                    }
+                NSPoint pt = [ev.window convertPointToScreen:ev.locationInWindow];
+                if (!point_in_any_status_item(pt) && !point_in_popup(pt)) {
+                    BStatsEvent e = { BSTATS_EV_DISMISS_POPUP, g_popup_module, 0, 0, 0, 0 };
+                    push_event(e);
                 }
             }
             return ev;
@@ -896,8 +997,7 @@ void bstats_init(void) {
 
     @autoreleasepool {
         [NSApplication sharedApplication];
-        // Regular app: a Dock icon is always visible and opens the dashboard on click.
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         g_target = [[BStatsMenuTarget alloc] init];
         bstats_telemetry_init();
 
@@ -1002,8 +1102,10 @@ void bstats_open_system_settings_network(void) {
 
 // Call after the UI shell has finished launching: its finishLaunching installs
 // AppKit's default reopen handler, so ours must be registered afterwards.
-void bstats_arm_dock_reopen(void) {
+void bstats_finish_launching(void) {
     @autoreleasepool {
+        // The UI host switches to Regular when it creates its first window.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [[NSAppleEventManager sharedAppleEventManager] setEventHandler:g_target
                                                             andSelector:@selector(handleReopenEvent:withReplyEvent:)
                                                           forEventClass:kCoreEventClass
@@ -1083,14 +1185,40 @@ void bstats_set_combined_mode(uint32_t combined, uint32_t paused) {
 
 void bstats_update_widget(const BStatsWidgetRender *payload) {
     if (!payload || payload->module_id >= BSTATS_MOD_COUNT) return;
-    g_widgets[payload->module_id] = *payload;
-    g_has_widget[payload->module_id] = true;
+    uint32_t id = payload->module_id;
+    BStatsWidgetRender previous = g_widgets[id];
+    if (g_has_widget[id] && memcmp(&previous, payload, sizeof(previous)) == 0) return;
+    g_widget_dirty[id] = previous.enabled || payload->enabled;
+    NSSize size = compute_widget_size(payload, false);
+    if (payload->text_alignment != 0u && payload->widget_kind != BSTATS_W_RAM_SWAP_MINI &&
+        payload->widget_kind != BSTATS_W_BAR_CHART) size.width += 8.0;
+    if (g_has_widget[id] && previous.widget_kind == payload->widget_kind &&
+        payload->widget_kind != BSTATS_W_MEMORY_SWAP && previous.show_label == payload->show_label &&
+        previous.text_alignment == payload->text_alignment &&
+        previous.enabled && payload->enabled) {
+        size.width = fmax(size.width, g_widget_sizes[id].width);
+    }
+    g_widget_sizes[id] = size;
+    g_widgets[id] = *payload;
+    g_has_widget[id] = true;
 }
 
 void bstats_commit_widgets(void) {
     if (!g_inited) return;
     @autoreleasepool {
         bool dark = (g_appearance_mode == 1u) ? true : (g_appearance_mode == 2u ? false : is_menubar_dark());
+
+        static int last_mode = -1;
+        static int last_dark = -1;
+        static int last_paused = -1;
+        bool repaint_all = last_mode != (int)g_combined_mode || last_dark != (int)dark ||
+                           last_paused != (int)g_paused;
+        last_mode = (int)g_combined_mode;
+        last_dark = (int)dark;
+        last_paused = (int)g_paused;
+        bool dirty = repaint_all;
+        for (uint32_t i = 0; i < BSTATS_MOD_COUNT; i++) dirty |= g_widget_dirty[i];
+        if (!dirty) return;
 
         if (g_combined_mode != 0u) {
             for (uint32_t i = 0; i < BSTATS_MOD_COUNT; i++) {
@@ -1109,10 +1237,18 @@ void bstats_commit_widgets(void) {
                 if (g_has_widget[i] && g_widgets[i].enabled != 0u) {
                     NSStatusItem *item = ensure_item(&g_items[i], i, kModuleAutosave[i]);
                     item.visible = YES;
-                    NSImage *img = render_widget_image(&g_widgets[i], dark);
-                    item.button.image = img;
+                    if (repaint_all || g_widget_dirty[i]) {
+                        item.button.image = render_widget_image(&g_widgets[i], dark);
+                    }
                     item.button.alphaValue = g_paused ? 0.55 : 1.0;
-                    item.button.toolTip = [NSString stringWithFormat:@"BloodStats — %@", kModuleTitles[i]];
+                    if (i == BSTATS_MOD_RAM) {
+                        double level = g_widgets[i].secondary_pct;
+                        NSString *pressure = level < 0.0 ? @"Unavailable" :
+                            level >= 2.0 ? @"Critical" : level >= 1.0 ? @"Warning" : @"Normal";
+                        item.button.toolTip = [NSString stringWithFormat:@"BloodStats — Memory pressure: %@", pressure];
+                    } else {
+                        item.button.toolTip = [NSString stringWithFormat:@"BloodStats — %@", kModuleTitles[i]];
+                    }
                     any_visible = true;
                 } else if (g_items[i]) {
                     g_items[i].visible = NO;
@@ -1128,10 +1264,11 @@ void bstats_commit_widgets(void) {
             }
         }
     }
+    memset(g_widget_dirty, 0, sizeof(g_widget_dirty));
 }
 
-uint32_t bstats_anchor_panel_origin(uint32_t module_id, float panel_w, float panel_h, float *out_x, float *out_y) {
-    if (!out_x || !out_y) return 0u;
+uint32_t bstats_anchor_panel_origin(uint32_t module_id, float panel_w, float panel_h, float *out_x, float *out_y, float *out_height) {
+    if (!out_x || !out_y || !out_height) return 0u;
     @autoreleasepool {
         NSStatusItem *item = (module_id == BSTATS_MOD_COMBINED)
             ? g_combined_item
@@ -1150,6 +1287,8 @@ uint32_t bstats_anchor_panel_origin(uint32_t module_id, float panel_w, float pan
         if (!screen) return 0u;
 
         NSRect vf = screen.visibleFrame;
+        panel_h = fminf(panel_h, fmaxf(1.0f, (float)NSHeight(vf) - 16.0f));
+        *out_height = panel_h;
         CGFloat x = 0.0;
         CGFloat y = 0.0;
         if (sr.size.width > 0 && sr.size.height > 0) {

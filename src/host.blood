@@ -160,7 +160,7 @@ pub struct CBatterySample {
 pub struct CSensorEntry {
     pub value: f64 = 0.0
     pub kind: u32 = 0u32
-    pub _pad: u32 = 0u32
+    pub group: u32 = 0u32
     pub name: [u8; 64] = [0u8; 64]
 }
 
@@ -192,7 +192,10 @@ pub struct CProcEntry {
     pub _pad: u32 = 0u32
     pub cpu_pct: f64 = 0.0
     pub mem_bytes: u64 = 0u64
+    pub started_at: u64 = 0u64
     pub name: [u8; 64] = [0u8; 64]
+    pub app_name: [u8; 96] = [0u8; 96]
+    pub app_path: [u8; 1024] = [0u8; 1024]
 }
 
 @repr(C) @derive(Copy)
@@ -222,6 +225,8 @@ pub struct CWidgetRender {
     pub history_len: u32 = 0u32
     pub primary_pct: f64 = 0.0
     pub secondary_pct: f64 = 0.0
+    pub text_alignment: u32 = 0u32
+    pub alignment_padding: u32 = 0u32
     pub history: [f32; 60] = [0.0; 60]
     pub history2: [f32; 60] = [0.0; 60]
     pub label: [u8; 16] = [0u8; 16]
@@ -232,8 +237,13 @@ pub struct CWidgetRender {
 pub extern service StatsMac {
     fn init() = "bstats_init"
     fn shutdown() = "bstats_shutdown"
-    fn arm_dock_reopen() = "bstats_arm_dock_reopen"
+    fn finish_launching() = "bstats_finish_launching"
     fn wake_fd() -> i32 = "bstats_wake_fd"
+    fn set_module_polling(module: u32, ms: u32) = "bstats_set_module_polling"
+    fn set_polling_paused(paused: u32) = "bstats_set_polling_paused"
+    fn request_refresh() = "bstats_request_refresh"
+    fn take_changed_modules() -> u32 = "bstats_take_changed_modules"
+    fn focus_settings() -> u32 = "bstats_focus_settings"
     fn poll_event(mut out: CEvent) -> u32 = "bstats_poll_event"
     fn is_dark_mode() -> u32 = "bstats_is_dark_mode"
     fn set_app_appearance(mode: u32) = "bstats_set_app_appearance"
@@ -263,15 +273,16 @@ pub extern service StatsMac {
     fn sample_sensors(@ptr mut out: [CSensorEntry], max_count: u32) -> u32 = "bstats_sample_sensors"
     fn sample_fans(@ptr mut out: [CFanEntry], max_count: u32) -> u32 = "bstats_sample_fans"
     fn sample_bluetooth(@ptr mut out: [CBtEntry], max_count: u32) -> u32 = "bstats_sample_bluetooth"
-    fn sample_procs() = "bstats_sample_procs"
+    fn set_process_lists_visible(visible: u32) = "bstats_set_process_lists_visible"
     fn get_top_cpu_proc(index: u32, mut out: CProcEntry) -> u32 = "bstats_get_top_cpu_proc"
     fn get_top_ram_proc(index: u32, mut out: CProcEntry) -> u32 = "bstats_get_top_ram_proc"
+    fn quit_process(pid: i32, started_at: u64) -> u32 = "bstats_quit_process"
     fn clock_in_tz(tz: [u8], use_24h: u32, show_seconds: u32, mut out: CClockInfo) = "bstats_clock_in_tz"
 
     fn set_combined_mode(combined: u32, paused: u32) = "bstats_set_combined_mode"
     fn update_widget(payload: CWidgetRender) = "bstats_update_widget"
     fn commit_widgets() = "bstats_commit_widgets"
-    fn anchor_panel_origin(module_id: u32, panel_w: f32, panel_h: f32, mut out_x: f32, mut out_y: f32) -> u32 = "bstats_anchor_panel_origin"
+    fn anchor_panel_origin(module_id: u32, panel_w: f32, panel_h: f32, mut out_x: f32, mut out_y: f32, mut out_height: f32) -> u32 = "bstats_anchor_panel_origin"
     fn set_popup_active(active: u32, module_id: u32) = "bstats_set_popup_active"
 }
 

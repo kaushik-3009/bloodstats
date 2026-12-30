@@ -34,6 +34,9 @@ extern "C" {
 #define BSTATS_W_STACK      8u
 #define BSTATS_W_STATE      9u
 #define BSTATS_W_CLOCK      10u
+#define BSTATS_W_SWAP       11u
+#define BSTATS_W_MEMORY_SWAP 12u
+#define BSTATS_W_RAM_SWAP_MINI 13u
 
 // Host event kinds delivered over wake fd
 #define BSTATS_EV_NONE            0u
@@ -51,10 +54,10 @@ extern "C" {
 #define BSTATS_MAX_CORES     64u
 #define BSTATS_MAX_VOLUMES   8u
 #define BSTATS_MAX_NET_IFS   8u
-#define BSTATS_MAX_SENSORS   48u
+#define BSTATS_MAX_SENSORS   128u
 #define BSTATS_MAX_FANS      8u
 #define BSTATS_MAX_BT        16u
-#define BSTATS_MAX_PROCS     10u
+#define BSTATS_MAX_PROCS     25u
 #define BSTATS_MAX_HISTORY   60u
 
 typedef struct BStatsEvent {
@@ -206,7 +209,7 @@ typedef struct BStatsBatterySample {
 typedef struct BStatsSensorEntry {
     double value;
     uint32_t kind; // 0 = temp (C), 1 = power (W), 2 = voltage (V), 3 = current (A)
-    uint32_t _pad;
+    uint32_t group; // 0 other, 1 CPU core, 2 GPU core/cluster, 3 CPU die fallback, 4 GPU proximity fallback
     uint8_t name[64];
 } BStatsSensorEntry;
 
@@ -235,7 +238,10 @@ typedef struct BStatsProcEntry {
     uint32_t _pad;
     double cpu_pct;
     uint64_t mem_bytes;
+    uint64_t started_at; // Nonzero for processes this user can quit.
     uint8_t name[64];
+    uint8_t app_name[96];
+    uint8_t app_path[1024];
 } BStatsProcEntry;
 
 typedef struct BStatsClockInfo {
@@ -263,7 +269,9 @@ typedef struct BStatsWidgetRender {
     uint32_t secondary_rgba; // 0xRRGGBBAA (upload / sys / P-core / etc.)
     uint32_t history_len;
     double primary_pct;      // 0..100
-    double secondary_pct;    // 0..100
+    double secondary_pct;    // 0..100, or memory pressure tier (-1 if unavailable)
+    uint32_t text_alignment;   // 0 automatic, 1 left, 2 center, 3 right
+    uint32_t alignment_padding;
     float history[BSTATS_MAX_HISTORY];
     float history2[BSTATS_MAX_HISTORY];
     uint8_t label[16];
@@ -275,6 +283,11 @@ typedef struct BStatsWidgetRender {
 void bstats_init(void);
 void bstats_shutdown(void);
 int32_t bstats_wake_fd(void);
+void bstats_set_module_polling(uint32_t module, uint32_t ms);
+void bstats_set_polling_paused(uint32_t paused);
+void bstats_request_refresh(void);
+uint32_t bstats_take_changed_modules(void);
+uint32_t bstats_focus_settings(void);
 uint32_t bstats_poll_event(BStatsEvent *out);
 uint32_t bstats_is_dark_mode(void);
 void bstats_set_app_appearance(uint32_t mode); // 0=system, 1=dark, 2=light
@@ -292,7 +305,7 @@ uint64_t bstats_gpu_name(uint8_t *out, size_t cap);
 uint32_t bstats_thermal_state(void); // 0 Nominal, 1 Fair, 2 Serious, 3 Critical
 uint64_t bstats_config_dir(uint8_t *out, size_t cap);
 void bstats_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len);
-void bstats_arm_dock_reopen(void);
+void bstats_finish_launching(void);
 void bstats_telemetry_init(void);
 
 // Telemetry sampling
@@ -307,16 +320,17 @@ void bstats_sample_battery(BStatsBatterySample *out);
 uint32_t bstats_sample_sensors(BStatsSensorEntry *out, uint32_t max_count);
 uint32_t bstats_sample_fans(BStatsFanEntry *out, uint32_t max_count);
 uint32_t bstats_sample_bluetooth(BStatsBtEntry *out, uint32_t max_count);
-void bstats_sample_procs(void);
+void bstats_set_process_lists_visible(uint32_t visible);
 uint32_t bstats_get_top_cpu_proc(uint32_t index, BStatsProcEntry *out);
 uint32_t bstats_get_top_ram_proc(uint32_t index, BStatsProcEntry *out);
+uint32_t bstats_quit_process(int32_t pid, uint64_t started_at);
 void bstats_clock_in_tz(const uint8_t *tz_bytes, size_t tz_len, uint32_t use_24h, uint32_t show_seconds, BStatsClockInfo *out);
 
 // Status bar rendering & anchoring
 void bstats_set_combined_mode(uint32_t combined, uint32_t paused);
 void bstats_update_widget(const BStatsWidgetRender *payload);
 void bstats_commit_widgets(void);
-uint32_t bstats_anchor_panel_origin(uint32_t module_id, float panel_w, float panel_h, float *out_x, float *out_y);
+uint32_t bstats_anchor_panel_origin(uint32_t module_id, float panel_w, float panel_h, float *out_x, float *out_y, float *out_height);
 void bstats_set_popup_active(uint32_t active, uint32_t module_id);
 
 #ifdef __cplusplus

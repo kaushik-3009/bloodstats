@@ -243,6 +243,8 @@ pub extern service StatsMac {
     fn set_polling_paused(paused: u32) = "bstats_set_polling_paused"
     fn request_refresh() = "bstats_request_refresh"
     fn take_changed_modules() -> u32 = "bstats_take_changed_modules"
+    fn push_autorelease_pool() -> u64 = "bstats_push_autorelease_pool"
+    fn pop_autorelease_pool(pool: u64) = "bstats_pop_autorelease_pool"
     fn focus_settings() -> u32 = "bstats_focus_settings"
     fn poll_event(mut out: CEvent) -> u32 = "bstats_poll_event"
     fn is_dark_mode() -> u32 = "bstats_is_dark_mode"

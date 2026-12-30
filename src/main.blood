@@ -3,50 +3,60 @@ namespace stats
 
 pub fn shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
     let theme = effective_theme(s)
-    let main_spec = ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.Size { w: MAIN_W, h: MAIN_H }
-            min: .Some(ui.Size { w: 820.0, h: 540.0 })
-            toolbar: .None
-            close: .Hide
-            visible: s.main_open
+    // Declare only visible windows so the runner closes and releases hidden native hosts
+    // (Metal drawables, IOSurfaces) instead of keeping them alive offscreen.
+    if s.main_open {
+        let main_spec = ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: MAIN_W, h: MAIN_H }
+                min: .Some(ui.Size { w: 820.0, h: 540.0 })
+                toolbar: .None
+                close: .Hide
+                visible: true
+            }
+            theme
         }
-        theme
+        sh.window_with(WinId.Main, "BloodStats", main_spec)
+        sh.on_close(.CloseMain)
     }
-    sh.window_with(WinId.Main, "BloodStats", main_spec)
-    sh.on_close(.CloseMain)
 
-    let popup_h = s.popup_h
-    let popup_spec = ui.app.WindowSpec {
-        kind: .FloatingPanel {
-            size: ui.Size { w: POPUP_W, h: popup_h }
-            origin: .Some(ui.app.Point.new(s.popup_x, s.popup_y))
-            focus: .NonActivating
-            ignores_mouse: false
-            close: .Hide
-            visible: s.popup_open
+    if s.popup_open {
+        let popup_h = s.popup_h
+        let popup_spec = ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w: POPUP_W, h: popup_h }
+                origin: .Some(ui.app.Point.new(s.popup_x, s.popup_y))
+                focus: .NonActivating
+                ignores_mouse: false
+                close: .Hide
+                visible: true
+            }
+            theme
         }
-        theme
+        sh.window_with(WinId.Popup, "BloodStats", popup_spec)
+        sh.on_close(.ClosePopup)
     }
-    sh.window_with(WinId.Popup, "BloodStats", popup_spec)
-    sh.on_close(.ClosePopup)
 
-    let settings_spec = ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.Size { w: SETTINGS_W, h: SETTINGS_H }
-            min: .Some(ui.Size { w: 660.0, h: 420.0 })
-            toolbar: .Unified { sidebar_w: 196.0 }
-            close: .Hide
-            visible: s.settings_open
+    if s.settings_open {
+        let settings_spec = ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: SETTINGS_W, h: SETTINGS_H }
+                min: .Some(ui.Size { w: 660.0, h: 420.0 })
+                toolbar: .Unified { sidebar_w: 196.0 }
+                close: .Hide
+                visible: true
+            }
+            theme
         }
-        theme
+        sh.window_with(WinId.Settings, "BloodStats Settings", settings_spec)
+        sh.on_close(.CloseSettings)
     }
-    sh.window_with(WinId.Settings, "BloodStats Settings", settings_spec)
-    sh.on_close(.CloseSettings)
 
     sh.on_quit(.QuitApp)
     sh.every("poll", std.time.millis(250i64), .Tick)
-    if s.wake_fd >= 0i32 {
+    // Watch the host wake pipe only while a native window can own the watch. With no live
+    // windows the runner would otherwise fall back to 4 ms degraded polling.
+    if s.wake_fd >= 0i32 && (s.main_open || s.popup_open || s.settings_open) {
         sh.fd(s.wake_fd, .HostWake)
     }
 }
@@ -454,10 +464,10 @@ priv fn drain_host_events(mut s: AppState, mut inv: u32) needs { StatsMac } {
 
 priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.WindowHost, StatsMac, std.sys.Fs } {
     let inv: u32 = 0u32
-    if s.pending_host_poll {
-        s.pending_host_poll = false
-        drain_host_events(mut s, mut inv)
-    }
+    // Always drain host events: menu bar actions arrive through the host event queue even
+    // when no window (and therefore no FD wake watch) is live.
+    s.pending_host_poll = false
+    drain_host_events(mut s, mut inv)
 
     if s.quit_now {
         rt.request_quit()
@@ -578,6 +588,7 @@ priv fn mac_sync(mut rt: ui.app.Runner<WinId, Msg>, mut s: AppState) needs { ui.
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, StatsMac, std.sys.Host } {
+        let launch_pool = StatsMac.push_autorelease_pool()
         StatsMac.init()
         defer StatsMac.shutdown()
 
@@ -603,8 +614,12 @@ pub fn main() -> u8 {
         rt.set_quit_policy(.Explicit)
         defer rt.close()
 
+        StatsMac.pop_autorelease_pool(launch_pool)
         let armed = false
-        while rt.next(mut s, shell, draw, update) {
+        while true {
+            let turn_pool = StatsMac.push_autorelease_pool()
+            defer StatsMac.pop_autorelease_pool(turn_pool)
+            if !rt.next(mut s, shell, draw, update) { break }
             if !armed {
                 armed = true
                 StatsMac.finish_launching()

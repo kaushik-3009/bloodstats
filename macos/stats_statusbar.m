@@ -13,6 +13,10 @@
 #include <unistd.h>
 
 extern void bstats_telemetry_shutdown(void);
+// Blood UI host ABI (pkg/ui/mac/shell_mac.m): used once at startup to initialize AppKit/menus
+// without leaving a hidden window alive.
+extern uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind);
+extern uint64_t blood_ui_close(uint64_t host);
 
 // ── Event queue + POSIX wake pipe ──────────────────────────────────────────
 
@@ -983,6 +987,19 @@ static void install_dismiss_monitors(void) {
 
 // ── Public C ABI ───────────────────────────────────────────────────────────
 
+// The UI event loop is written in Blood. Use the same Objective-C runtime
+// entry points as @autoreleasepool to drain AppKit objects after each turn.
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
+
+uint64_t bstats_push_autorelease_pool(void) {
+    return (uint64_t)(uintptr_t)objc_autoreleasePoolPush();
+}
+
+void bstats_pop_autorelease_pool(uint64_t pool) {
+    objc_autoreleasePoolPop((void *)(uintptr_t)pool);
+}
+
 void bstats_init(void) {
     if (g_inited) return;
     g_inited = true;
@@ -997,6 +1014,12 @@ void bstats_init(void) {
 
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Finish AppKit launch (menus, delegate, reopen/quit handlers) via a temporary hidden
+        // UI host. BloodStats keeps no native windows alive while hidden, so this must happen
+        // before bstats_finish_launching registers the reopen handler and before the first
+        // user-opened window would otherwise trigger finishLaunching late.
+        uint64_t boot_host = blood_ui_open(1u, 1u, (const uint8_t *)"BloodStats", 10u, 0x80u);
+        if (boot_host != 0u) blood_ui_close(boot_host);
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         g_target = [[BStatsMenuTarget alloc] init];
         bstats_telemetry_init();
